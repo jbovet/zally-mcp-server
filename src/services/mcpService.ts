@@ -1,15 +1,99 @@
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { McpServer, CallToolResult } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { ApiLinterService } from './apiLinterService'
 import { AppLogger } from '../utils/logger'
 import { Metrics } from '../utils/metrics'
+import { LinterResult, Violation } from '../models/apiLinter'
+
+/** Metadata the server advertises to clients (initialize / server/discover). */
+export const SERVER_INFO = {
+    name: 'ApiLinterServer-Integration',
+    title: 'API Linter (Zally)',
+    version: '1.0.0',
+}
+
+/** Every tool only reads from the API Linter: none changes any state. */
+const READ_ONLY_ANNOTATIONS = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+}
+
+// ---------------------------------------------------------------------------
+// Tool output schemas (returned to the client as `structuredContent`)
+// ---------------------------------------------------------------------------
+
+const violationSchema = z.object({
+    title: z.string(),
+    description: z.string().optional(),
+    violationType: z.string().optional(),
+    ruleLink: z.string().optional(),
+    paths: z.array(z.string()).optional(),
+    startLine: z.number().optional(),
+    endLine: z.number().optional(),
+})
+
+const validationOutputSchema = z.object({
+    violationsCount: z.number().int(),
+    violations: z.array(violationSchema),
+})
+
+const ruleSchema = z.object({
+    code: z.string(),
+    title: z.string(),
+    type: z.string().optional(),
+    url: z.string().optional(),
+    isActive: z.boolean().optional(),
+})
+
+const listRulesOutputSchema = z.object({
+    count: z.number().int(),
+    rules: z.array(ruleSchema),
+})
+
+const severityBreakdownSchema = z.object({
+    must: z.number().int(),
+    should: z.number().int(),
+    may: z.number().int(),
+    hint: z.number().int(),
+})
+
+const qualityScoreOutputSchema = z.object({
+    value: z.number(),
+    rating: z.enum(['Critical', 'Poor', 'Good', 'Perfect']),
+    breakdown: severityBreakdownSchema,
+    totalViolations: z.number().int(),
+    goalAchieved: z.boolean(),
+})
+
+const categoriesOutputSchema = z.object({
+    count: z.number().int(),
+    categories: z.array(
+        z.object({
+            name: z.string(),
+            description: z.string(),
+            ruleCount: z.number().int(),
+        })
+    ),
+})
+
+type SeverityBreakdown = z.infer<typeof severityBreakdownSchema>
+type QualityScore = z.infer<typeof qualityScoreOutputSchema>
+
+/** `null` from the backend becomes `undefined`, so optional schema fields validate. */
+const opt = <T>(value: T | null | undefined): T | undefined =>
+    value === null ? undefined : value
 
 /**
- * Service that manages the Model Context Protocol server.
- * Registers tools and prompts for ApiLinterServer integration with MCP.
+ * Service that defines the Model Context Protocol surface (tools and prompts)
+ * of the API Linter integration.
+ *
+ * MCP SDK v2 serves every HTTP request with a fresh server instance, so this
+ * service is a factory: `createServer()` builds a new, fully registered
+ * `McpServer` each time it is called.
  */
 export class McpService {
-    private server: McpServer
     private apiLinterService: ApiLinterService
     private logger: AppLogger
 
@@ -21,579 +105,415 @@ export class McpService {
     constructor(apiLinterService: ApiLinterService, logger: AppLogger) {
         this.apiLinterService = apiLinterService
         this.logger = logger
-
-        this.logger.info('Initializing MCP server')
-        this.server = new McpServer({
-            name: 'ApiLinterServer-Integration',
-            version: '1.0.0',
-        })
-
-        this.registerTools()
-        this.registerPrompts()
-        this.logger.info('MCP server initialized successfully')
     }
 
     /**
-     * Gets the configured MCP server instance.
-     * @returns The MCP server instance
+     * Builds a new MCP server instance with all tools and prompts registered.
+     * Called once per request by the HTTP handler.
+     * @returns A fresh MCP server instance
      */
-    getServer(): McpServer {
-        return this.server
+    createServer(): McpServer {
+        const server = new McpServer(SERVER_INFO, {
+            instructions:
+                'Lints OpenAPI/Swagger specifications against the API Linter (Zally) rule set. ' +
+                'Use validate_api_specification to list violations and calculate_api_quality_score for a 0-10 maturity score.',
+        })
+
+        this.registerTools(server)
+        this.registerPrompts(server)
+        return server
+    }
+
+    /**
+     * Runs a tool handler with shared logging, metrics and error handling.
+     * Errors are returned as tool execution errors (`isError: true`), so the
+     * model can see them and react, instead of protocol errors.
+     */
+    private async runTool(
+        toolName: string,
+        details: Record<string, unknown>,
+        handler: () => Promise<CallToolResult>
+    ): Promise<CallToolResult> {
+        const requestId = `${toolName}-${Date.now()}`
+        const startTime = Date.now()
+        this.logger.info(`Handling ${toolName} tool request`, {
+            requestId,
+            ...details,
+        })
+
+        try {
+            const result = await handler()
+            Metrics.recordMcpTool(toolName, 'success', Date.now() - startTime)
+            this.logger.info(`${toolName} completed successfully`, {
+                requestId,
+            })
+            return result
+        } catch (error) {
+            Metrics.recordMcpTool(toolName, 'failure', Date.now() - startTime)
+            this.logger.error(`Error in ${toolName}`, {
+                requestId,
+                error,
+                stack: error instanceof Error ? error.stack : undefined,
+            })
+            return {
+                content: [
+                    {
+                        type: 'text',
+                        text: `${toolName} failed: ${error instanceof Error ? error.message : String(error)}`,
+                    },
+                ],
+                isError: true,
+            }
+        }
     }
 
     /**
      * Registers all MCP tools for API Linter integration.
-     * Sets up tool definitions with parameters, descriptions and handlers for:
-     * - API specification validation
-     * - Rule listing functionality
-     * @private
      */
-    private registerTools() {
-        this.logger.info('Registering MCP tools')
-
-        // Register API validation tool
-        this.logger.debug('Registering validate_api_specification tool')
-        this.server.tool(
+    private registerTools(server: McpServer): void {
+        server.registerTool(
             'validate_api_specification',
-            'Validates an API specification (OpenAPI/Swagger) against API Linter rules',
             {
-                spec: z
-                    .string()
-                    .describe('API specification in JSON or YAML format'),
-                ruleIds: z
-                    .array(z.string())
-                    .optional()
-                    .describe('List of rule IDs to ignore during validation'),
+                title: 'Validate API specification',
+                description:
+                    'Validates an API specification (OpenAPI/Swagger) against API Linter rules',
+                inputSchema: z.object({
+                    spec: z
+                        .string()
+                        .describe('API specification in JSON or YAML format'),
+                    ruleIds: z
+                        .array(z.string())
+                        .optional()
+                        .describe(
+                            'Rule codes to ignore during validation (the `code` values returned by list_rules, e.g. "215")'
+                        ),
+                }),
+                outputSchema: validationOutputSchema,
+                annotations: READ_ONLY_ANNOTATIONS,
             },
-            /**
-             * Handler for API specification validation
-             * @param param0 Object containing the API spec and optional rule IDs to ignore
-             * @param param0.spec The API specification string (JSON/YAML)
-             * @param param0.ruleIds Optional array of rule IDs to ignore during validation
-             * @returns Formatted validation results with issue count and details
-             */
-            async ({ spec, ruleIds }) => {
-                const requestId = `val-${Date.now()}`
-                const startTime = Date.now() // Start time for metrics
+            async ({ spec, ruleIds }) =>
+                this.runTool(
+                    'validate_api_specification',
+                    { specLength: spec.length, ruleIdsCount: ruleIds?.length },
+                    async () => {
+                        const results: LinterResult =
+                            ruleIds && ruleIds.length > 0
+                                ? await this.apiLinterService.validateSpecificationIgnoringRules(
+                                      spec,
+                                      ruleIds
+                                  )
+                                : await this.apiLinterService.validateSpecification(
+                                      spec
+                                  )
 
-                this.logger.info(
-                    'Handling validate_api_specification tool request',
-                    {
-                        requestId,
-                        specLength: spec.length,
-                        ruleIdsCount: ruleIds?.length,
+                        const structured = {
+                            violationsCount: results.violations.length,
+                            violations: results.violations.map(toViolation),
+                        }
+
+                        return {
+                            content: [
+                                {
+                                    type: 'text',
+                                    text: `Validation completed. Found ${results.violations.length} issues.`,
+                                },
+                                {
+                                    type: 'text',
+                                    text: this.apiLinterService.formatLinterResults(
+                                        results
+                                    ),
+                                },
+                            ],
+                            structuredContent: structured,
+                        }
                     }
                 )
-
-                try {
-                    // Validate the specification
-                    let results: any
-                    if (ruleIds && ruleIds.length > 0) {
-                        this.logger.debug('Validating with specific rule IDs', {
-                            requestId,
-                            ruleIds,
-                        })
-                        results =
-                            await this.apiLinterService.validateSpecificationWithRules(
-                                spec,
-                                ruleIds
-                            )
-                    } else {
-                        this.logger.debug('Validating with all active rules', {
-                            requestId,
-                        })
-                        results =
-                            await this.apiLinterService.validateSpecification(
-                                spec
-                            )
-                    }
-
-                    // Format the results
-                    this.logger.debug('Formatting validation results', {
-                        requestId,
-                        violationsCount: results.violations.length,
-                    })
-                    const formattedResults =
-                        this.apiLinterService.formatLinterResults(results)
-
-                    this.logger.info('Validation completed successfully', {
-                        requestId,
-                        violationsCount: results.violations.length,
-                    })
-
-                    // Record metrics for successful tool invocation
-                    const duration = Date.now() - startTime
-                    Metrics.recordMcpTool(
-                        'validate_api_specification',
-                        'success',
-                        duration
-                    )
-
-                    // Return the response in the expected format
-                    return {
-                        content: [
-                            {
-                                type: 'text',
-                                text: `Validation completed. Found ${results.violations.length} issues.`,
-                            },
-                            {
-                                type: 'text',
-                                text: formattedResults,
-                            },
-                        ],
-                    }
-                } catch (error) {
-                    // Record metrics for failed tool invocation
-                    const duration = Date.now() - startTime
-                    Metrics.recordMcpTool(
-                        'validate_api_specification',
-                        'failure',
-                        duration
-                    )
-
-                    this.logger.error('Error validating API specification', {
-                        requestId,
-                        error,
-                        stack: error instanceof Error ? error.stack : undefined,
-                    })
-
-                    return {
-                        content: [
-                            {
-                                type: 'text',
-                                text: `Error validating specification: ${error instanceof Error ? error.message : String(error)}`,
-                            },
-                        ],
-                        isError: true,
-                    }
-                }
-            }
         )
 
-        // Register list rules tool
-        this.logger.debug('Registering list_rules tool')
-        this.server.tool(
+        server.registerTool(
             'list_rules',
-            'Lists all available API Linter rules',
-            async () => {
-                const requestId = `rules-${Date.now()}`
-                const startTime = Date.now() // Start time for metrics
-
-                this.logger.info('Handling list_rules tool request', {
-                    requestId,
-                })
-
-                try {
-                    // Fetch the rules
-                    this.logger.debug(
-                        'Fetching rules from API linter service',
-                        {
-                            requestId,
-                        }
-                    )
-                    const rules = await this.apiLinterService.getLintingRules()
-
-                    this.logger.info('Successfully fetched rules', {
-                        requestId,
-                        count: rules.length,
-                    })
-
-                    // Record metrics for successful tool invocation
-                    const duration = Date.now() - startTime
-                    Metrics.recordMcpTool('list_rules', 'success', duration)
-
-                    // Transform the rules into the expected content format with explicit typing
-                    const contentItems: Array<{ type: 'text'; text: string }> =
-                        rules.map((rule) => ({
-                            type: 'text' as const,
-                            text: `Rule: ${rule.title} (ID: ${rule.wmRuleId}) - ${rule.url}`,
-                        }))
-
-                    // Return the response in the expected format
-                    return {
-                        content: contentItems,
-                        rules: rules,
-                        count: rules.length,
-                        timestamp: new Date().toISOString(),
-                    }
-                } catch (error) {
-                    // Record metrics for failed tool invocation
-                    const duration = Date.now() - startTime
-                    Metrics.recordMcpTool('list_rules', 'failure', duration)
-
-                    this.logger.error('Error listing rules', {
-                        requestId,
-                        error,
-                        stack: error instanceof Error ? error.stack : undefined,
-                    })
-
-                    // Return an error response in the expected format
-                    return {
-                        content: [
-                            {
-                                type: 'text',
-                                text: `Failed to list rules: ${error instanceof Error ? error.message : String(error)}`,
-                            },
-                        ],
-                        isError: true,
-                    }
-                }
-            }
-        )
-
-        // Register API quality score tool
-        this.logger.debug('Registering calculate_api_quality_score tool')
-        this.server.tool(
-            'calculate_api_quality_score',
-            'Calculates a quality score for an API specification based on violation severity',
             {
-                spec: z
-                    .string()
-                    .describe('API specification in JSON or YAML format'),
+                title: 'List API Linter rules',
+                description: 'Lists all available API Linter rules',
+                outputSchema: listRulesOutputSchema,
+                annotations: READ_ONLY_ANNOTATIONS,
             },
-            /**
-             * Handler for API quality score calculation
-             * @param param0 Object containing the API spec
-             * @param param0.spec The API specification string (JSON/YAML)
-             * @returns Quality score and breakdown based on violation severity
-             */
-            async ({ spec }) => {
-                const requestId = `score-${Date.now()}`
-                const startTime = Date.now() // Start time for metrics
-
-                this.logger.info(
-                    'Handling calculate_api_quality_score tool request',
-                    {
-                        requestId,
-                        specLength: spec.length,
-                    }
-                )
-
-                try {
-                    // Validate the specification to get violations
-                    this.logger.debug(
-                        'Validating specification for quality scoring',
-                        {
-                            requestId,
-                        }
-                    )
-                    const validationResults =
-                        await this.apiLinterService.validateSpecification(spec)
-
-                    // Count violations by severity level
-                    const violationCounts = {
-                        must: 0,
-                        should: 0,
-                        may: 0,
-                        hint: 0,
+            async () =>
+                this.runTool('list_rules', {}, async () => {
+                    const rules = await this.apiLinterService.getLintingRules()
+                    const structured = {
+                        count: rules.length,
+                        rules: rules.map((rule) => ({
+                            code: rule.code,
+                            title: rule.title,
+                            type: opt(rule.type),
+                            url: opt(rule.url),
+                            isActive: opt(rule.isActive),
+                        })),
                     }
 
-                    // Process violations and count by severity
-                    validationResults.violations.forEach((violation) => {
-                        // Extract the severity level from the violation object
-                        // Map to our simplified severity categories
-                        const severityLevel =
-                            violation.violation_type?.toLowerCase() || 'should'
-
-                        if (
-                            severityLevel.includes('must') ||
-                            severityLevel === 'error'
-                        ) {
-                            violationCounts.must++
-                        } else if (
-                            severityLevel.includes('should') ||
-                            severityLevel === 'warning'
-                        ) {
-                            violationCounts.should++
-                        } else if (
-                            severityLevel.includes('may') ||
-                            severityLevel === 'info'
-                        ) {
-                            violationCounts.may++
-                        } else {
-                            violationCounts.hint++
-                        }
-                    })
-
-                    // Calculate quality score based on specified criteria
-                    let qualityScore = 10 // Start with perfect score
-                    let qualityRating = 'Perfect'
-
-                    // Apply scoring rules
-                    if (violationCounts.must > 10) {
-                        qualityScore = 2
-                        qualityRating = 'Critical'
-                    } else if (
-                        violationCounts.must > 0 &&
-                        violationCounts.must <= 10
-                    ) {
-                        qualityScore = 5
-                        qualityRating = 'Poor'
-                    } else if (
-                        violationCounts.must === 0 &&
-                        (violationCounts.should > 0 ||
-                            violationCounts.may > 0 ||
-                            violationCounts.hint > 0)
-                    ) {
-                        qualityScore = 7
-                        qualityRating = 'Good'
-                    } else {
-                        // This means must = may = should = hint = 0
-                        qualityScore = 10
-                        qualityRating = 'Perfect'
-                    }
-
-                    this.logger.info('Quality score calculation completed', {
-                        requestId,
-                        qualityScore,
-                        qualityRating,
-                        violationCounts,
-                    })
-
-                    // Record metrics for successful tool invocation
-                    const duration = Date.now() - startTime
-                    Metrics.recordMcpTool(
-                        'calculate_api_quality_score',
-                        'success',
-                        duration
-                    )
-
-                    // Determine if goal is achieved
-                    const goalAchieved =
-                        violationCounts.must === 0 &&
-                        violationCounts.should === 0 &&
-                        violationCounts.may === 0 &&
-                        violationCounts.hint === 0
-
-                    // Return the response with the quality score details
                     return {
                         content: [
                             {
                                 type: 'text',
                                 text:
-                                    `# API Quality Score based on Maturity Score: ${qualityScore}/10 (${qualityRating})\n\n` +
-                                    `## Violation Breakdown:\n` +
-                                    `- MUST violations: ${violationCounts.must}\n` +
-                                    `- SHOULD violations: ${violationCounts.should}\n` +
-                                    `- MAY violations: ${violationCounts.may}\n` +
-                                    `- HINT violations: ${violationCounts.hint}\n\n` +
-                                    `Total violations: ${validationResults.violations.length}\n\n` +
-                                    `## Scoring Rules:\n` +
-                                    `• Score 2/10: More than 10 MUST violations\n` +
-                                    `• Score 5/10: Between 1-10 MUST violations\n` +
-                                    `• Score 7/10: No MUST violations but has other violations\n` +
-                                    `• Score 10/10: No violations of any kind\n\n` +
-                                    `${goalAchieved ? '🎉 GOAL ACHIEVED! Your API has no violations.' : '❌ GOAL NOT YET ACHIEVED'}` +
-                                    `\n\n## How to achieve goal:\n` +
-                                    `Fix all violations to reach a perfect 10/10 score. The goal is to have zero violations of all types:\n` +
-                                    `- MUST = 0\n` +
-                                    `- SHOULD = 0\n` +
-                                    `- MAY = 0\n` +
-                                    `- HINT = 0`,
+                                    `Found ${rules.length} rules.\n` +
+                                    rules
+                                        .map(
+                                            (rule) =>
+                                                `Rule: ${rule.title} (code: ${rule.code}) - ${rule.url}`
+                                        )
+                                        .join('\n'),
                             },
                         ],
-                        score: {
-                            value: qualityScore,
-                            rating: qualityRating,
-                            breakdown: violationCounts,
-                            totalViolations:
-                                validationResults.violations.length,
-                            goalAchieved: goalAchieved,
-                            scoringRules: {
-                                '2/10': 'More than 10 MUST violations',
-                                '5/10': 'Between 1-10 MUST violations',
-                                '7/10': 'No MUST violations but has other violations',
-                                '10/10':
-                                    'No violations of any kind (must = may = should = hint = 0)',
-                            },
-                        },
-                        timestamp: new Date().toISOString(),
+                        structuredContent: structured,
                     }
-                } catch (error) {
-                    // Record metrics for failed tool invocation
-                    const duration = Date.now() - startTime
-                    Metrics.recordMcpTool(
-                        'calculate_api_quality_score',
-                        'failure',
-                        duration
-                    )
-
-                    this.logger.error('Error calculating API quality score', {
-                        requestId,
-                        error,
-                        stack: error instanceof Error ? error.stack : undefined,
-                    })
-
-                    // Return an error response in the expected format
-                    return {
-                        content: [
-                            {
-                                type: 'text',
-                                text: `Failed to calculate API quality score: ${error instanceof Error ? error.message : String(error)}`,
-                            },
-                        ],
-                        isError: true,
-                    }
-                }
-            }
+                })
         )
 
-        // Register get rule categories tool
-        this.logger.debug('Get get_rule_categories tool')
-        this.server.tool(
+        server.registerTool(
+            'calculate_api_quality_score',
+            {
+                title: 'Calculate API quality score',
+                description:
+                    'Calculates a quality score (0-10) for an API specification based on violation severity',
+                inputSchema: z.object({
+                    spec: z
+                        .string()
+                        .describe('API specification in JSON or YAML format'),
+                }),
+                outputSchema: qualityScoreOutputSchema,
+                annotations: READ_ONLY_ANNOTATIONS,
+            },
+            async ({ spec }) =>
+                this.runTool(
+                    'calculate_api_quality_score',
+                    { specLength: spec.length },
+                    async () => {
+                        const results =
+                            await this.apiLinterService.validateSpecification(
+                                spec
+                            )
+                        const score = calculateQualityScore(results.violations)
+                        this.logger.debug('Quality score calculated', {
+                            score,
+                        })
+
+                        return {
+                            content: [
+                                {
+                                    type: 'text',
+                                    text: formatQualityScore(score),
+                                },
+                            ],
+                            structuredContent: score,
+                        }
+                    }
+                )
+        )
+
+        server.registerTool(
             'get_rule_categories',
-            'Get available rule categories and their descriptions',
-            async () => {
-                const requestId = `categories-${Date.now()}`
-                const startTime = Date.now() // Start time for metrics
-
-                this.logger.info('Handling get_rule_categories tool request', {
-                    requestId,
-                })
-
-                try {
-                    // Fetch the rules first - we'll extract categories from them
-                    this.logger.debug('Fetching rules to extract categories', {
-                        requestId,
-                    })
+            {
+                title: 'Get rule categories',
+                description:
+                    'Get available rule categories and their descriptions',
+                outputSchema: categoriesOutputSchema,
+                annotations: READ_ONLY_ANNOTATIONS,
+            },
+            async () =>
+                this.runTool('get_rule_categories', {}, async () => {
                     const rules = await this.apiLinterService.getLintingRules()
 
-                    // Extract unique categories and their descriptions
-                    const categoriesMap = new Map<string, string>()
-
-                    // Process rules to extract categories
-                    rules.forEach((rule) => {
-                        if (rule.type && !categoriesMap.has(rule.type)) {
-                            // Store category with description (using default if not available)
-                            categoriesMap.set(
-                                rule.type,
-                                rule.title || `Rules related to ${rule.type}`
-                            )
+                    const categoriesMap = new Map<
+                        string,
+                        { description: string; ruleCount: number }
+                    >()
+                    for (const rule of rules) {
+                        if (!rule.type) continue
+                        const entry = categoriesMap.get(rule.type)
+                        if (entry) {
+                            entry.ruleCount++
+                        } else {
+                            categoriesMap.set(rule.type, {
+                                description:
+                                    rule.title ||
+                                    `Rules related to ${rule.type}`,
+                                ruleCount: 1,
+                            })
                         }
-                    })
-
-                    // Convert to array of category objects
-                    const categories = Array.from(categoriesMap.entries()).map(
-                        ([name, description]) => ({
-                            name,
-                            description,
-                            ruleCount: rules.filter(
-                                (rule) => rule.type === name
-                            ).length,
-                        })
-                    )
-
-                    this.logger.info('Successfully extracted rule categories', {
-                        requestId,
-                        count: categories.length,
-                    })
-
-                    // Record metrics for successful tool invocation
-                    const duration = Date.now() - startTime
-                    Metrics.recordMcpTool(
-                        'get_rule_categories',
-                        'success',
-                        duration
-                    )
-
-                    // Transform the categories into content items
-                    const contentItems: Array<{ type: 'text'; text: string }> =
-                        categories.map((category) => ({
-                            type: 'text' as const,
-                            text: `Category: ${category.name} (${category.ruleCount} rules)\nDescription: ${category.description}`,
-                        }))
-
-                    // Return the response in the expected format
-                    return {
-                        content: contentItems,
-                        categories: categories,
-                        count: categories.length,
-                        timestamp: new Date().toISOString(),
                     }
-                } catch (error) {
-                    // Record metrics for failed tool invocation
-                    const duration = Date.now() - startTime
-                    Metrics.recordMcpTool(
-                        'get_rule_categories',
-                        'failure',
-                        duration
+
+                    const categories = Array.from(
+                        categoriesMap.entries(),
+                        ([name, value]) => ({ name, ...value })
                     )
 
-                    this.logger.error('Error retrieving rule categories', {
-                        requestId,
-                        error,
-                        stack: error instanceof Error ? error.stack : undefined,
-                    })
-
-                    // Return an error response in the expected format
                     return {
                         content: [
                             {
                                 type: 'text',
-                                text: `Failed to retrieve rule categories: ${error instanceof Error ? error.message : String(error)}`,
+                                text: categories
+                                    .map(
+                                        (category) =>
+                                            `Category: ${category.name} (${category.ruleCount} rules)\nDescription: ${category.description}`
+                                    )
+                                    .join('\n\n'),
                             },
                         ],
-                        isError: true,
+                        structuredContent: {
+                            count: categories.length,
+                            categories,
+                        },
                     }
-                }
-            }
+                })
         )
-
-        this.logger.info('MCP tools registered successfully')
     }
 
     /**
      * Registers all MCP prompts for API Linter integration.
-     * Sets up prompt definitions with parameters and handlers.
-     * @private
      */
-    private registerPrompts() {
-        this.logger.info('Registering MCP prompts')
-
-        // API Design Review prompt
-        this.logger.debug('Registering api_design_review prompt')
-        this.server.prompt(
+    private registerPrompts(server: McpServer): void {
+        server.registerPrompt(
             'api_design_review',
-            'Analyze an API specification and provide design feedback based on best practices',
             {
-                specification: z
-                    .string()
-                    .describe('API specification in JSON or YAML format'),
-                focusAreas: z
-                    .string()
-                    .optional()
-                    .describe(
-                        'Comma-separated list of specific areas to focus on (e.g., "security,naming,consistency")'
-                    ),
+                title: 'API design review',
+                description:
+                    'Analyze an API specification and provide design feedback based on best practices',
+                argsSchema: z.object({
+                    specification: z
+                        .string()
+                        .describe('API specification in JSON or YAML format'),
+                    focusAreas: z
+                        .string()
+                        .optional()
+                        .describe(
+                            'Comma-separated list of specific areas to focus on (e.g., "security,naming,consistency")'
+                        ),
+                }),
             },
             async ({ specification, focusAreas }) => {
-                const requestId = `prompt-${Date.now()}`
                 this.logger.info('Handling api_design_review prompt request', {
-                    requestId,
                     specLength: specification.length,
                     focusAreas,
                 })
 
-                try {
-                    this.logger.debug('Creating prompt template response', {
-                        requestId,
-                    })
-                    return {
-                        messages: [
-                            {
-                                role: 'user',
-                                content: {
-                                    type: 'text',
-                                    text: `
-You are an API design expert reviewing an OpenAPI/Swagger specification. Your task is to provide constructive feedback on the design to help improve it.
+                return {
+                    messages: [
+                        {
+                            role: 'user',
+                            content: {
+                                type: 'text',
+                                text: buildDesignReviewPrompt(
+                                    specification,
+                                    focusAreas
+                                ),
+                            },
+                        },
+                    ],
+                }
+            }
+        )
+    }
+}
+
+/** Maps a backend violation to the tool's output shape. */
+function toViolation(violation: Violation): z.infer<typeof violationSchema> {
+    return {
+        title: violation.title,
+        description: opt(violation.description),
+        violationType: opt(violation.violation_type),
+        ruleLink: opt(violation.rule_link),
+        paths: opt(violation.paths),
+        startLine: opt(violation.startLine),
+        endLine: opt(violation.endLine),
+    }
+}
+
+/**
+ * Scores a specification from its violations:
+ * 2 = more than 10 MUST, 5 = 1-10 MUST, 7 = no MUST but others, 10 = none.
+ */
+export function calculateQualityScore(violations: Violation[]): QualityScore {
+    const breakdown: SeverityBreakdown = { must: 0, should: 0, may: 0, hint: 0 }
+
+    for (const violation of violations) {
+        const severity = violation.violation_type?.toLowerCase() || 'should'
+        if (severity.includes('must') || severity === 'error') {
+            breakdown.must++
+        } else if (severity.includes('should') || severity === 'warning') {
+            breakdown.should++
+        } else if (severity.includes('may') || severity === 'info') {
+            breakdown.may++
+        } else {
+            breakdown.hint++
+        }
+    }
+
+    let value: number
+    let rating: QualityScore['rating']
+    if (breakdown.must > 10) {
+        value = 2
+        rating = 'Critical'
+    } else if (breakdown.must > 0) {
+        value = 5
+        rating = 'Poor'
+    } else if (violations.length > 0) {
+        value = 7
+        rating = 'Good'
+    } else {
+        value = 10
+        rating = 'Perfect'
+    }
+
+    return {
+        value,
+        rating,
+        breakdown,
+        totalViolations: violations.length,
+        goalAchieved: violations.length === 0,
+    }
+}
+
+function formatQualityScore(score: QualityScore): string {
+    const { breakdown } = score
+    return (
+        `# API Quality Score based on Maturity Score: ${score.value}/10 (${score.rating})\n\n` +
+        `## Violation Breakdown:\n` +
+        `- MUST violations: ${breakdown.must}\n` +
+        `- SHOULD violations: ${breakdown.should}\n` +
+        `- MAY violations: ${breakdown.may}\n` +
+        `- HINT violations: ${breakdown.hint}\n\n` +
+        `Total violations: ${score.totalViolations}\n\n` +
+        `## Scoring Rules:\n` +
+        `• Score 2/10: More than 10 MUST violations\n` +
+        `• Score 5/10: Between 1-10 MUST violations\n` +
+        `• Score 7/10: No MUST violations but has other violations\n` +
+        `• Score 10/10: No violations of any kind\n\n` +
+        `${score.goalAchieved ? '🎉 GOAL ACHIEVED! Your API has no violations.' : '❌ GOAL NOT YET ACHIEVED'}` +
+        `\n\n## How to achieve goal:\n` +
+        `Fix all violations to reach a perfect 10/10 score. The goal is to have zero violations of all types:\n` +
+        `- MUST = 0\n` +
+        `- SHOULD = 0\n` +
+        `- MAY = 0\n` +
+        `- HINT = 0`
+    )
+}
+
+/** Builds the api_design_review prompt text with the arguments filled in. */
+export function buildDesignReviewPrompt(
+    specification: string,
+    focusAreas?: string
+): string {
+    const focus = focusAreas?.trim()
+        ? `\nFocus specifically on these areas: ${focusAreas.trim()}\n`
+        : ''
+
+    return `You are an API design expert reviewing an OpenAPI/Swagger specification. Your task is to provide constructive feedback on the design to help improve it.
 
 Specification:
-{{specification}}
-
-{{#if focusAreas}}
-Focus specifically on these areas: {{focusAreas}}
-{{/if}}
-
+${specification}
+${focus}
 Provide your analysis in this structure:
 1. Executive Summary - Brief overview of the API's purpose and design approach
 2. Strengths - What aspects of the API design are well done
@@ -605,30 +525,5 @@ Provide your analysis in this structure:
    - Performance Implications
    - Documentation Quality
 4. Specific Recommendations - Concrete changes that would improve the API
-`,
-                                },
-                            },
-                        ],
-                    }
-                } catch (error) {
-                    this.logger.error(
-                        'Error processing api_design_review prompt',
-                        {
-                            requestId,
-                            error,
-                            stack:
-                                error instanceof Error
-                                    ? error.stack
-                                    : undefined,
-                        }
-                    )
-
-                    // Re-throw to be handled by MCP server
-                    throw error
-                }
-            }
-        )
-
-        this.logger.info('MCP prompts registered successfully')
-    }
+`
 }

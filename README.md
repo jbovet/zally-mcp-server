@@ -23,10 +23,10 @@ The OpenAPI MCP Server powers seamless communication between LLM and REST APIs b
 
 | Feature | Implemented | Notes |
 |---------|-------------|-------|
-| **Protocol Specification** |  ✅  |  v2025-03-26 |
+| **Protocol Specification** |  ✅  |  2026-07-28 (MCP TypeScript SDK v2). Older clients (2025-11-25, 2025-06-18, 2025-03-26, 2024-11-05) are served through the stateless `initialize` fallback |
 | **MCP Authentication** | ❌ | not necessary |
-| **Session Managment** |  ❌  |  Stateless |
-| **Tools Support** | ✅ | `validate_api_specification` `list_rules` `calculate_api_quality_score` `get_rule_categories` `get_api_docs` `get_api_linter_link` |
+| **Session Managment** |  ❌  |  Stateless: one server instance per request; GET/DELETE answer 405 |
+| **Tools Support** | ✅ | `validate_api_specification` `list_rules` `calculate_api_quality_score` `get_rule_categories`. All tools are annotated read-only and return `structuredContent` described by an `outputSchema` |
 | **Resources Support** | ❌ |  |
 | **Prompts Support** | ✅ | `api_design_review` |
 | **Streamable HTTP Transport** | ✅ | |

@@ -14,7 +14,7 @@ describe('HealthCheckService', () => {
         mockApiLinterService = {
             getLintingRules: jest.fn(),
             validateSpecification: jest.fn(),
-            validateSpecificationWithRules: jest.fn(),
+            validateSpecificationIgnoringRules: jest.fn(),
             formatLinterResults: jest.fn(),
         } as unknown as jest.Mocked<ApiLinterService>
 

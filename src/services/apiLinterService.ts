@@ -38,7 +38,7 @@ export class ApiLinterService {
             this.logger.debug('Detected OpenAPI version', { openApiVersion })
 
             const result =
-                await this.apiLinterRepository.validateSpecificationWithActiveRules(
+                await this.apiLinterRepository.validateSpecification(
                     specContent
                 )
 
@@ -65,38 +65,36 @@ export class ApiLinterService {
     }
 
     /**
-     * Validates an API specification against specified linting rules
+     * Validates an API specification against all active linting rules except
+     * the given ones
      * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
-     * @param ruleIds - Array of rule IDs to validate against
+     * @param ignoreRuleIds - Rule IDs (rule codes, e.g. "215") to skip
      * @returns Promise with validation results containing any issues found
      */
-    async validateSpecificationWithRules(
+    async validateSpecificationIgnoringRules(
         specContent: string,
-        ruleIds: string[]
+        ignoreRuleIds: string[]
     ): Promise<LinterResult> {
-        this.logger.info(
-            'Validating API specification against specified rules',
-            {
-                ruleCount: ruleIds.length,
-            }
-        )
+        this.logger.info('Validating API specification ignoring rules', {
+            ignoredRuleCount: ignoreRuleIds.length,
+        })
 
         this.logger.debug('Validation details', {
             specLength: specContent.length,
-            ruleIds,
+            ignoreRuleIds,
         })
 
         try {
             const result = await this.apiLinterRepository.validateSpecification(
                 specContent,
-                ruleIds
+                ignoreRuleIds
             )
 
             // Log areas with most violations
             const pathViolations = this.analyzeViolationPaths(result.violations)
 
             this.logger.info(
-                'API validation with rules completed successfully',
+                'API validation ignoring rules completed successfully',
                 {
                     violationsCount: result.violations.length,
                     topViolationPaths: pathViolations.slice(0, 3), // Top 3 paths with violations
@@ -106,9 +104,9 @@ export class ApiLinterService {
 
             return result
         } catch (error) {
-            this.logger.error('Error validating API specification with rules', {
+            this.logger.error('Error validating API specification', {
                 error,
-                ruleCount: ruleIds.length,
+                ignoredRuleCount: ignoreRuleIds.length,
                 stack: error instanceof Error ? error.stack : undefined,
             })
             throw error

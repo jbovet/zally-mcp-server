@@ -84,7 +84,6 @@ export class ApiLinterHTTPClient {
                             rules = response.data.rules.map((rule: any) => ({
                                 ...rule,
                                 isActive: rule.is_active,
-                                wmRuleId: rule.wm_rule_id,
                             }))
                         }
 
@@ -100,18 +99,18 @@ export class ApiLinterHTTPClient {
     }
 
     /**
-     * Validates an API specification against configured linting rules with resilience features
+     * Validates an API specification against the linter's active rules with resilience features
      * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
-     * @param activeRuleIds - Optional array of rule IDs to validate against (if not provided, all active rules are used)
+     * @param ignoreRuleIds - Optional rule IDs (rule codes, e.g. "215") to skip; sent to Zally as `ignore_rules`
      * @returns Promise with validation results containing any issues found
      */
     async validateSpec(
         specContent: string,
-        activeRuleIds?: string[]
+        ignoreRuleIds?: string[]
     ): Promise<LinterResult> {
         this.logger?.debug('Validating API specification', {
             specLength: specContent.length,
-            activeRuleIdsCount: activeRuleIds?.length,
+            ignoreRuleIdsCount: ignoreRuleIds?.length,
         })
 
         try {
@@ -126,7 +125,9 @@ export class ApiLinterHTTPClient {
                             `${this.apiLinterUrl}/api-violations`,
                             {
                                 api_definition_string: specContent,
-                                //ignore_rules: activeRuleIds || [],
+                                ...(ignoreRuleIds && ignoreRuleIds.length > 0
+                                    ? { ignore_rules: ignoreRuleIds }
+                                    : {}),
                             },
                             {
                                 ...this.requestConfig,

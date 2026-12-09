@@ -1,364 +1,215 @@
+import express from 'express'
+import { AddressInfo } from 'net'
+import { Server } from 'http'
+import request from 'supertest'
+import { McpServer } from '@modelcontextprotocol/server'
+import {
+    Client,
+    StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client'
+import { z } from 'zod'
 import { StreamableHttpController } from './streamableHttpController'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import express, { Express, Request, Response } from 'express'
 import { AppLogger } from '../utils/logger'
+import { Metrics } from '../utils/metrics'
 
-// Mock modules
-jest.mock('@modelcontextprotocol/sdk/server/mcp.js')
-jest.mock('@modelcontextprotocol/sdk/server/streamableHttp.js')
-jest.mock('../utils/logger', () => {
-    // Create a mock logger with all required methods
-    const mockLogger = {
-        error: jest.fn(),
-        warn: jest.fn(),
-        info: jest.fn(),
-        http: jest.fn(),
-        debug: jest.fn(),
-        verbose: jest.fn(),
-    }
+jest.mock('../utils/metrics', () => ({
+    Metrics: {
+        recordMcpTool: jest.fn(),
+        recordError: jest.fn(),
+        recordMcpRequest: jest.fn(),
+    },
+}))
 
-    return {
-        getLogger: jest.fn().mockReturnValue(mockLogger),
-        LoggerService: {
-            getInstance: jest.fn().mockReturnValue(mockLogger),
+const ALLOWED_ORIGIN = 'https://allowed.example.com'
+const ACCEPT = 'application/json, text/event-stream'
+
+/** A tiny MCP server: `sleep` waits `ms` and echoes `tag`. */
+const serverFactory = () => {
+    const server = new McpServer({ name: 'test-server', version: '1.0.0' })
+    server.registerTool(
+        'sleep',
+        {
+            description: 'Waits and echoes',
+            inputSchema: z.object({ tag: z.string(), ms: z.number() }),
         },
-        AppLogger: jest.fn(),
-    }
+        async ({ tag, ms }) => {
+            await new Promise((resolve) => setTimeout(resolve, ms))
+            return { content: [{ type: 'text', text: `done-${tag}` }] }
+        }
+    )
+    return server
+}
+
+const legacyCall = (id: number, method: string, params: object = {}) => ({
+    jsonrpc: '2.0',
+    id,
+    method,
+    params,
 })
 
 describe('StreamableHttpController', () => {
+    let logger: jest.Mocked<AppLogger>
     let controller: StreamableHttpController
-    let mockApp: Express
-    let mockMcpServer: jest.Mocked<McpServer>
-    let mockTransport: jest.Mocked<StreamableHTTPServerTransport>
-    let mockLogger: AppLogger
+    let app: express.Express
+    let httpServer: Server
+    let baseUrl: string
 
-    // Mock request and response objects
-    const mockRequest = (
-        method: string = 'POST',
-        headers: Record<string, string> = {}
-    ) => {
-        return {
-            method,
-            headers,
-            on: jest.fn(),
-        } as unknown as Request
-    }
-
-    const mockResponse = () => {
-        const res: Partial<Response> = {
-            status: jest.fn().mockReturnThis(),
-            json: jest.fn().mockReturnThis(),
-            end: jest.fn().mockReturnThis(),
-            on: jest.fn(),
-            setHeader: jest.fn(),
-            flushHeaders: jest.fn(),
-        }
-        return res as Response
-    }
-
-    beforeEach(() => {
+    beforeEach(async () => {
         jest.clearAllMocks()
-
-        // Create mock app with required methods
-        mockApp = {
-            get: jest.fn(),
-            post: jest.fn(),
-            options: jest.fn(),
-        } as unknown as Express
-
-        // Create mock MCP server
-        mockMcpServer = {
-            connect: jest.fn().mockResolvedValue(undefined),
-            close: jest.fn().mockResolvedValue(undefined),
-        } as unknown as jest.Mocked<McpServer>
-
-        // Create mock transport
-        mockTransport = {
-            handleRequest: jest.fn().mockResolvedValue(undefined),
-            close: jest.fn().mockResolvedValue(undefined),
-        } as unknown as jest.Mocked<StreamableHTTPServerTransport>
-
-        // Create mock logger
-        mockLogger = {
+        logger = {
             error: jest.fn(),
             warn: jest.fn(),
             info: jest.fn(),
             http: jest.fn(),
             debug: jest.fn(),
-            verbose: jest.fn(),
-        } as unknown as AppLogger
+        } as unknown as jest.Mocked<AppLogger>
 
-        // Mock the StreamableHTTPServerTransport constructor
-        ;(StreamableHTTPServerTransport as jest.Mock).mockImplementation(
-            () => mockTransport
-        )
+        app = express()
+        controller = new StreamableHttpController(app, serverFactory, logger, [
+            ALLOWED_ORIGIN,
+        ])
+        httpServer = app.listen(0)
+        await new Promise((resolve) => httpServer.once('listening', resolve))
+        const { port } = httpServer.address() as AddressInfo
+        baseUrl = `http://127.0.0.1:${port}/mcp`
+    })
 
-        // Create controller instance with logger
-        controller = new StreamableHttpController(
-            mockApp,
-            mockMcpServer,
-            mockLogger
+    afterEach(async () => {
+        await controller.close()
+        await new Promise((resolve) => httpServer.close(resolve))
+    })
+
+    describe('with an SDK v2 client (2026-07-28)', () => {
+        it('lists and calls tools', async () => {
+            const client = new Client(
+                { name: 'c', version: '1' },
+                { versionNegotiation: { mode: 'auto' } }
+            )
+            await client.connect(
+                new StreamableHTTPClientTransport(new URL(baseUrl))
+            )
+
+            expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
+
+            const { tools } = await client.listTools()
+            expect(tools.map((t) => t.name)).toEqual(['sleep'])
+
+            const result = await client.callTool({
+                name: 'sleep',
+                arguments: { tag: 'v2', ms: 1 },
+            })
+            expect(result.content).toEqual([{ type: 'text', text: 'done-v2' }])
+            await client.close()
+
+            expect(Metrics.recordMcpRequest).toHaveBeenCalledWith(
+                'streamable-http',
+                'success'
+            )
+        })
+    })
+
+    describe('with a 2025-era client (stateless fallback)', () => {
+        it('answers initialize and tools/call', async () => {
+            const init = await request(app)
+                .post('/mcp')
+                .set('Accept', ACCEPT)
+                .send(
+                    legacyCall(1, 'initialize', {
+                        protocolVersion: '2025-06-18',
+                        capabilities: {},
+                        clientInfo: { name: 'old', version: '1' },
+                    })
+                )
+            expect(init.status).toBe(200)
+            expect(init.text).toContain('"protocolVersion":"2025-06-18"')
+
+            const call = await request(app)
+                .post('/mcp')
+                .set('Accept', ACCEPT)
+                .set('MCP-Protocol-Version', '2025-06-18')
+                .send(
+                    legacyCall(2, 'tools/call', {
+                        name: 'sleep',
+                        arguments: { tag: 'legacy', ms: 1 },
+                    })
+                )
+            expect(call.status).toBe(200)
+            expect(call.text).toContain('done-legacy')
+        })
+
+        it.each(['get', 'delete'] as const)(
+            'answers %s with 405 (no sessions)',
+            async (method) => {
+                const res = await request(app)
+                    [method]('/mcp')
+                    .set('Accept', ACCEPT)
+                    .set('MCP-Protocol-Version', '2025-06-18')
+                expect(res.status).toBe(405)
+                expect(Metrics.recordMcpRequest).toHaveBeenCalledWith(
+                    'streamable-http',
+                    'error'
+                )
+            }
         )
     })
 
-    describe('initialization', () => {
-        it('should set up routes during construction', () => {
-            expect(mockApp.get).toHaveBeenCalledWith(
-                '/mcp',
-                expect.any(Function)
-            )
-            expect(mockApp.post).toHaveBeenCalledWith(
-                '/mcp',
-                expect.any(Function)
-            )
-            expect(mockApp.options).toHaveBeenCalledWith(
-                '/mcp',
-                expect.any(Function)
-            )
-            // Verify logger was used during initialization
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'StreamableHttpController initialized'
-            )
-        })
+    it('serves concurrent requests independently', async () => {
+        const call = (tag: string, ms: number) =>
+            request(app)
+                .post('/mcp')
+                .set('Accept', ACCEPT)
+                .set('MCP-Protocol-Version', '2025-06-18')
+                .send(
+                    legacyCall(1, 'tools/call', {
+                        name: 'sleep',
+                        arguments: { tag, ms },
+                    })
+                )
+
+        const [a, b, c] = await Promise.all([
+            call('A', 150),
+            call('B', 10),
+            call('C', 75),
+        ])
+        expect([a.status, b.status, c.status]).toEqual([200, 200, 200])
+        expect(a.text).toContain('done-A')
+        expect(b.text).toContain('done-B')
+        expect(c.text).toContain('done-C')
     })
 
-    describe('request handling', () => {
-        it('should handle POST requests correctly', async () => {
-            // Get the POST handler
-            const postHandler = (mockApp.post as jest.Mock).mock.calls[0][1]
+    describe('Origin validation', () => {
+        it('rejects origins that are not allowed', async () => {
+            const res = await request(app)
+                .post('/mcp')
+                .set('Origin', 'https://evil.example.com')
+                .set('Accept', ACCEPT)
+                .send(legacyCall(1, 'tools/list'))
 
-            const req = mockRequest('POST')
-            const res = mockResponse()
-
-            await postHandler(req, res)
-
-            // Verify logger was used
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                expect.stringMatching(/Handling POST request/),
-                expect.any(Object)
-            )
-
-            // Check that a transport was created with the correct configuration
-            expect(StreamableHTTPServerTransport).toHaveBeenCalledWith({
-                sessionIdGenerator: undefined,
-                enableJsonResponse: true,
-            })
-
-            // Check that the server was connected to the transport
-            expect(mockMcpServer.connect).toHaveBeenCalledWith(mockTransport)
-
-            // Check that the request was handled
-            expect(mockTransport.handleRequest).toHaveBeenCalledWith(
-                req,
-                res,
-                req.body
-            )
-
-            // Verify processing was logged
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Processing MCP request with transport',
-                expect.any(Object)
-            )
+            expect(res.status).toBe(403)
+            expect(res.body.error.message).toBe('Forbidden: Invalid origin')
+            expect(Metrics.recordError).toHaveBeenCalledWith('client')
         })
 
-        it('should handle GET requests correctly', async () => {
-            // Get the GET handler
-            const getHandler = (mockApp.get as jest.Mock).mock.calls[0][1]
+        it('accepts configured origins', async () => {
+            const res = await request(app)
+                .post('/mcp')
+                .set('Origin', ALLOWED_ORIGIN)
+                .set('Accept', ACCEPT)
+                .set('MCP-Protocol-Version', '2025-06-18')
+                .send(legacyCall(1, 'tools/list'))
 
-            const req = mockRequest('GET')
-            const res = mockResponse()
-
-            await getHandler(req, res)
-
-            // Verify logger was used
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                expect.stringMatching(/Handling GET request/),
-                expect.any(Object)
-            )
-
-            // GET requests should be logged as unsupported
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                expect.stringMatching(/Received unsupported GET request/),
-                expect.any(Object)
-            )
-
-            // GET requests should return 405 Method Not Allowed
-            expect(res.status).toHaveBeenCalledWith(405)
-            expect(res.json).toHaveBeenCalledWith({
-                jsonrpc: '2.0',
-                error: {
-                    code: -32000,
-                    message: 'Method not allowed.',
-                },
-                id: null,
-            })
+            expect(res.status).toBe(200)
+            expect(res.text).toContain('sleep')
         })
 
-        it('should handle OPTIONS requests correctly', async () => {
-            // Get the OPTIONS handler
-            const optionsHandler = (mockApp.options as jest.Mock).mock
-                .calls[0][1]
+        it('accepts requests without an Origin header', async () => {
+            const res = await request(app)
+                .post('/mcp')
+                .set('Accept', ACCEPT)
+                .set('MCP-Protocol-Version', '2025-06-18')
+                .send(legacyCall(1, 'tools/list'))
 
-            const req = mockRequest('OPTIONS')
-            const res = mockResponse()
-
-            await optionsHandler(req, res)
-
-            // Verify logger was used for OPTIONS request
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Handling OPTIONS request for /mcp'
-            )
-
-            // OPTIONS should return 204 No Content
-            expect(res.status).toHaveBeenCalledWith(204)
-            expect(res.end).toHaveBeenCalled()
-        })
-
-        it('should validate Origin header', async () => {
-            // Get the POST handler
-            const postHandler = (mockApp.post as jest.Mock).mock.calls[0][1]
-
-            // Create request with invalid origin
-            const req = mockRequest('POST', {
-                origin: 'https://malicious-site.com',
-            })
-            const res = mockResponse()
-
-            await postHandler(req, res)
-
-            // Verify logger captured the origin validation failure
-            expect(mockLogger.warn).toHaveBeenCalledWith(
-                'Origin validation failed',
-                expect.objectContaining({
-                    origin: 'https://malicious-site.com',
-                })
-            )
-
-            // Should return 403 due to invalid origin
-            expect(res.status).toHaveBeenCalledWith(403)
-            expect(res.json).toHaveBeenCalledWith({
-                jsonrpc: '2.0',
-                error: {
-                    code: -32003,
-                    message: 'Forbidden: Invalid origin',
-                },
-                id: null,
-            })
-
-            // Ensure transport wasn't created for invalid origin
-            expect(StreamableHTTPServerTransport).not.toHaveBeenCalled()
-        })
-
-        it('should allow requests with valid Origin header', async () => {
-            // Get the POST handler
-            const postHandler = (mockApp.post as jest.Mock).mock.calls[0][1]
-
-            // Create request with valid origin
-            const req = mockRequest('POST', { origin: 'http://localhost:3000' })
-            const res = mockResponse()
-
-            await postHandler(req, res)
-
-            // Verify origin validation passed was logged
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Origin validation passed',
-                expect.objectContaining({
-                    origin: 'http://localhost:3000',
-                })
-            )
-
-            // Should process the request normally
-            expect(StreamableHTTPServerTransport).toHaveBeenCalled()
-            expect(mockMcpServer.connect).toHaveBeenCalled()
-            expect(mockTransport.handleRequest).toHaveBeenCalled()
-        })
-
-        it('should allow requests without Origin header', async () => {
-            // Get the POST handler
-            const postHandler = (mockApp.post as jest.Mock).mock.calls[0][1]
-
-            // Create request without origin
-            const req = mockRequest('POST', {})
-            const res = mockResponse()
-
-            await postHandler(req, res)
-
-            // Verify origin validation passed was logged
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Origin validation passed',
-                expect.objectContaining({
-                    origin: 'none',
-                })
-            )
-
-            // Should process the request normally
-            expect(StreamableHTTPServerTransport).toHaveBeenCalled()
-            expect(mockMcpServer.connect).toHaveBeenCalled()
-            expect(mockTransport.handleRequest).toHaveBeenCalled()
-        })
-
-        it('should close transport and server on request close', async () => {
-            // Get the POST handler
-            const postHandler = (mockApp.post as jest.Mock).mock.calls[0][1]
-
-            const req = mockRequest('POST')
-            const res = mockResponse()
-
-            // Trigger the request
-            await postHandler(req, res)
-
-            // Get the 'close' callback function
-            const closeCallback = (res.on as jest.Mock).mock.calls[0][1]
-
-            // Simulate the 'close' event
-            closeCallback()
-
-            // Verify logger captured the closing
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Closing transport and MCP server on request close',
-                expect.any(Object)
-            )
-
-            // Verify transport and server were closed
-            expect(mockTransport.close).toHaveBeenCalled()
-            expect(mockMcpServer.close).toHaveBeenCalled()
-        })
-
-        it('should handle errors during request processing', async () => {
-            // Get the POST handler
-            const postHandler = (mockApp.post as jest.Mock).mock.calls[0][1]
-
-            // Force an error by making handleRequest throw
-            const testError = new Error('Test error')
-            mockTransport.handleRequest.mockRejectedValueOnce(testError)
-
-            const req = mockRequest('POST')
-            const res = mockResponse()
-
-            // Process the request
-            await postHandler(req, res)
-
-            // Verify error was logged
-            expect(mockLogger.error).toHaveBeenCalledWith(
-                'Error handling MCP request',
-                expect.objectContaining({
-                    error: testError,
-                    stack: expect.any(String),
-                })
-            )
-
-            // Should return 500 with error details
-            expect(res.status).toHaveBeenCalledWith(500)
-            expect(res.json).toHaveBeenCalledWith({
-                jsonrpc: '2.0',
-                error: {
-                    code: -32603,
-                    message: 'Internal server error',
-                },
-                id: null,
-            })
+            expect(res.status).toBe(200)
         })
     })
 })
