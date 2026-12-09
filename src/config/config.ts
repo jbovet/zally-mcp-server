@@ -42,6 +42,8 @@ export interface Config {
         /** When set, /metrics requires `Authorization: Bearer <token>`. */
         token?: string
     }
+    /** How long the Zally rule set is cached for tools and resources, in ms. */
+    rulesCacheTtlMs: number
 }
 
 /**
@@ -173,4 +175,5 @@ export const config: Config = {
     metrics: {
         token: process.env.METRICS_TOKEN?.trim() || undefined,
     },
+    rulesCacheTtlMs: readInteger(process.env, 'RULES_CACHE_TTL_MS', 300_000),
 }

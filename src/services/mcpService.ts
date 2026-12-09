@@ -1,11 +1,18 @@
 import { randomUUID } from 'crypto'
-import { McpServer, CallToolResult } from '@modelcontextprotocol/server'
+import {
+    McpServer,
+    CallToolResult,
+    ProtocolError,
+    ProtocolErrorCode,
+    ResourceNotFoundError,
+    ResourceTemplate,
+} from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { ApiLinterService } from './apiLinterService'
 import { AppLogger } from '../utils/logger'
 import { Metrics } from '../utils/metrics'
 import { toPublicErrorMessage } from '../utils/errors'
-import { LinterResult, Violation } from '../models/apiLinter'
+import { LinterResult, Rule, Violation } from '../models/apiLinter'
 
 /** Metadata the server advertises to clients (initialize / server/discover). */
 export const SERVER_INFO = {
@@ -20,6 +27,28 @@ const READ_ONLY_ANNOTATIONS = {
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
+}
+
+/** URI of the resource listing every rule. */
+export const RULES_URI = 'zally://rules'
+
+/** URI of the resource for one rule. */
+export const ruleUri = (code: string) =>
+    `${RULES_URI}/${encodeURIComponent(code)}`
+
+/** Markdown view of one rule, for the `zally://rules/{code}` resource. */
+export function formatRuleMarkdown(rule: Rule): string {
+    const lines = [`# ${rule.title}`, '', `- Code: ${rule.code}`]
+    if (rule.type) {
+        lines.push(`- Type: ${rule.type}`)
+    }
+    if (rule.isActive !== undefined) {
+        lines.push(`- Active: ${rule.isActive ? 'yes' : 'no'}`)
+    }
+    if (rule.url) {
+        lines.push(`- Guideline: ${rule.url}`)
+    }
+    return lines.join('\n') + '\n'
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +116,15 @@ type QualityScore = z.infer<typeof qualityScoreOutputSchema>
 const opt = <T>(value: T | null | undefined): T | undefined =>
     value === null ? undefined : value
 
+/** A rule as tools and resources return it. */
+const toRuleOutput = (rule: Rule) => ({
+    code: rule.code,
+    title: rule.title,
+    type: opt(rule.type),
+    url: opt(rule.url),
+    isActive: opt(rule.isActive),
+})
+
 /**
  * Service that defines the Model Context Protocol surface (tools and prompts)
  * of the API Linter integration.
@@ -122,8 +160,148 @@ export class McpService {
         })
 
         this.registerTools(server)
+        this.registerResources(server)
         this.registerPrompts(server)
         return server
+    }
+
+    /**
+     * Gets the (cached) rule set for a resource request. Failures become a
+     * protocol error with a public message and a reference to the log entry,
+     * like tool errors.
+     */
+    private async loadRules(operation: string): Promise<Rule[]> {
+        try {
+            return await this.apiLinterService.getCachedLintingRules()
+        } catch (error) {
+            const reference = randomUUID()
+            this.logger.error(`Error in ${operation}`, {
+                requestId: reference,
+                error: error instanceof Error ? error.message : String(error),
+                stack: error instanceof Error ? error.stack : undefined,
+            })
+            throw new ProtocolError(
+                ProtocolErrorCode.InternalError,
+                `${operation} failed: ${toPublicErrorMessage(error)} (reference: ${reference})`
+            )
+        }
+    }
+
+    /**
+     * Registers the rule set as MCP resources: context a user or host can
+     * attach, where the tools are for the model to call.
+     */
+    private registerResources(server: McpServer): void {
+        // Rules change only when Zally is redeployed, so clients on
+        // 2026-07-28 may cache reads as long as this server does.
+        const cacheHint = {
+            ttlMs: this.apiLinterService.rulesCacheTtlMs,
+            cacheScope: 'public' as const,
+        }
+
+        server.registerResource(
+            'rules',
+            RULES_URI,
+            {
+                title: 'API Linter rules',
+                description:
+                    'Every active API Linter (Zally) rule: code, title, type (MUST, SHOULD, MAY, HINT) and guideline URL',
+                mimeType: 'application/json',
+                cacheHint,
+            },
+            async (uri) => {
+                const rules = await this.loadRules('Reading rules')
+                return {
+                    contents: [
+                        {
+                            uri: uri.href,
+                            mimeType: 'application/json',
+                            text: JSON.stringify(
+                                {
+                                    count: rules.length,
+                                    rules: rules.map(toRuleOutput),
+                                },
+                                null,
+                                2
+                            ),
+                        },
+                    ],
+                }
+            }
+        )
+
+        server.registerResource(
+            'rule',
+            new ResourceTemplate(`${RULES_URI}/{code}`, {
+                // Listing must not fail the whole resources/list (which also
+                // carries zally://rules) when Zally is down.
+                list: async () => {
+                    try {
+                        const rules =
+                            await this.apiLinterService.getCachedLintingRules()
+                        return {
+                            resources: rules.map((rule) => ({
+                                uri: ruleUri(rule.code),
+                                name: `rule-${rule.code}`,
+                                title: rule.title,
+                                description: rule.type
+                                    ? `${rule.type} rule ${rule.code}`
+                                    : `Rule ${rule.code}`,
+                                mimeType: 'text/markdown',
+                            })),
+                        }
+                    } catch (error) {
+                        this.logger.warn('Could not list rule resources', {
+                            error:
+                                error instanceof Error
+                                    ? error.message
+                                    : String(error),
+                        })
+                        return { resources: [] }
+                    }
+                },
+                complete: {
+                    code: async (value) => {
+                        try {
+                            const rules =
+                                await this.apiLinterService.getCachedLintingRules()
+                            return rules
+                                .map((rule) => rule.code)
+                                .filter((code) => code.startsWith(value))
+                        } catch {
+                            return []
+                        }
+                    },
+                },
+            }),
+            {
+                title: 'API Linter rule',
+                description:
+                    'One API Linter (Zally) rule by its code, with a link to its guideline',
+                mimeType: 'text/markdown',
+                cacheHint,
+            },
+            async (uri, variables) => {
+                const code = [variables.code].flat()[0] ?? ''
+                const rules = await this.loadRules('Reading rule')
+                const rule = rules.find((candidate) => candidate.code === code)
+                if (!rule) {
+                    throw new ResourceNotFoundError(
+                        uri.href,
+                        `Unknown rule code: ${code}`
+                    )
+                }
+                return {
+                    contents: [
+                        {
+                            uri: uri.href,
+                            mimeType: 'text/markdown',
+                            text: formatRuleMarkdown(rule),
+                        },
+                    ],
+                }
+            }
+        )
     }
 
     /**
@@ -267,16 +445,11 @@ export class McpService {
             },
             async () =>
                 this.runTool('list_rules', {}, async () => {
-                    const rules = await this.apiLinterService.getLintingRules()
+                    const rules =
+                        await this.apiLinterService.getCachedLintingRules()
                     const structured = {
                         count: rules.length,
-                        rules: rules.map((rule) => ({
-                            code: rule.code,
-                            title: rule.title,
-                            type: opt(rule.type),
-                            url: opt(rule.url),
-                            isActive: opt(rule.isActive),
-                        })),
+                        rules: rules.map(toRuleOutput),
                     }
 
                     return {
@@ -350,7 +523,8 @@ export class McpService {
             },
             async () =>
                 this.runTool('get_rule_categories', {}, async () => {
-                    const rules = await this.apiLinterService.getLintingRules()
+                    const rules =
+                        await this.apiLinterService.getCachedLintingRules()
 
                     const categoriesMap = new Map<
                         string,

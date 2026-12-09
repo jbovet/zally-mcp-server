@@ -1,0 +1,104 @@
+import { ApiLinterService } from './apiLinterService'
+import { ApiLinterRepository } from '../repositories/apiLinterRepository'
+import { AppLogger } from '../utils/logger'
+import { Rule } from '../models/apiLinter'
+
+const rule = (code: string): Rule => ({
+    code,
+    title: `Rule ${code}`,
+    type: 'MUST',
+    url: `https://rules/${code}`,
+    isActive: true,
+})
+
+describe('ApiLinterService.getCachedLintingRules', () => {
+    let getRules: jest.Mock
+    let now: number
+
+    const service = (rulesCacheTtlMs?: number) =>
+        new ApiLinterService(
+            { getRules } as unknown as ApiLinterRepository,
+            {
+                info: jest.fn(),
+                debug: jest.fn(),
+                error: jest.fn(),
+            } as unknown as AppLogger,
+            { rulesCacheTtlMs }
+        )
+
+    beforeEach(() => {
+        now = 1_000_000
+        jest.spyOn(Date, 'now').mockImplementation(() => now)
+        getRules = jest.fn().mockResolvedValue([rule('101')])
+    })
+
+    afterEach(() => jest.restoreAllMocks())
+
+    it('asks Zally once while the cache is fresh', async () => {
+        const linter = service(60_000)
+
+        await linter.getCachedLintingRules()
+        now += 59_999
+        const rules = await linter.getCachedLintingRules()
+
+        expect(rules).toEqual([rule('101')])
+        expect(getRules).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks again once the cache expires', async () => {
+        const linter = service(60_000)
+
+        await linter.getCachedLintingRules()
+        getRules.mockResolvedValue([rule('102')])
+        now += 60_000
+
+        await expect(linter.getCachedLintingRules()).resolves.toEqual([
+            rule('102'),
+        ])
+        expect(getRules).toHaveBeenCalledTimes(2)
+    })
+
+    it('shares one upstream request between concurrent callers', async () => {
+        const linter = service(60_000)
+
+        await Promise.all([
+            linter.getCachedLintingRules(),
+            linter.getCachedLintingRules(),
+            linter.getCachedLintingRules(),
+        ])
+
+        expect(getRules).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not cache failures', async () => {
+        const linter = service(60_000)
+        getRules.mockRejectedValueOnce(new Error('Zally down'))
+
+        await expect(linter.getCachedLintingRules()).rejects.toThrow(
+            'Zally down'
+        )
+        await expect(linter.getCachedLintingRules()).resolves.toEqual([
+            rule('101'),
+        ])
+        expect(getRules).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not cache with a TTL of 0 (the default)', async () => {
+        const linter = service()
+
+        await linter.getCachedLintingRules()
+        await linter.getCachedLintingRules()
+
+        expect(linter.rulesCacheTtlMs).toBe(0)
+        expect(getRules).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves getLintingRules uncached, for health checks', async () => {
+        const linter = service(60_000)
+
+        await linter.getCachedLintingRules()
+        await linter.getLintingRules()
+
+        expect(getRules).toHaveBeenCalledTimes(2)
+    })
+})

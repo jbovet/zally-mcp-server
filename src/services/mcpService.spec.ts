@@ -78,6 +78,8 @@ describe('McpService', () => {
             validateSpecification: jest.fn(),
             validateSpecificationIgnoringRules: jest.fn(),
             getLintingRules: jest.fn(),
+            getCachedLintingRules: jest.fn(),
+            rulesCacheTtlMs: 300_000,
             formatLinterResults: jest.fn().mockReturnValue('formatted'),
         } as unknown as jest.Mocked<ApiLinterService>
         logger = {
@@ -334,9 +336,130 @@ describe('McpService', () => {
         })
     })
 
+    describe('resources', () => {
+        beforeEach(() => {
+            linter.getCachedLintingRules.mockResolvedValue(rules)
+        })
+
+        it('lists zally://rules and one resource per rule', async () => {
+            const { resources } = await client.listResources()
+
+            expect(resources.map((r) => r.uri)).toEqual([
+                'zally://rules',
+                'zally://rules/129',
+                'zally://rules/134',
+                'zally://rules/150',
+            ])
+            expect(resources[1]).toMatchObject({
+                name: 'rule-129',
+                title: 'Use kebab-case',
+                description: 'MUST rule 129',
+                mimeType: 'text/markdown',
+            })
+        })
+
+        it('advertises the zally://rules/{code} template', async () => {
+            const { resourceTemplates } = await client.listResourceTemplates()
+
+            expect(resourceTemplates).toEqual([
+                expect.objectContaining({
+                    uriTemplate: 'zally://rules/{code}',
+                    mimeType: 'text/markdown',
+                }),
+            ])
+        })
+
+        it('reads every rule as JSON from zally://rules', async () => {
+            const result = await client.readResource({ uri: 'zally://rules' })
+
+            const [content] = result.contents as { text: string }[]
+            expect(content).toMatchObject({
+                uri: 'zally://rules',
+                mimeType: 'application/json',
+            })
+            expect(JSON.parse(content.text)).toEqual({
+                count: 3,
+                rules: [
+                    expect.objectContaining({ code: '129', type: 'MUST' }),
+                    expect.objectContaining({ code: '134' }),
+                    expect.objectContaining({ code: '150', isActive: false }),
+                ],
+            })
+        })
+
+        it('reads one rule as Markdown', async () => {
+            const result = await client.readResource({
+                uri: 'zally://rules/129',
+            })
+
+            expect(result.contents).toEqual([
+                {
+                    uri: 'zally://rules/129',
+                    mimeType: 'text/markdown',
+                    text:
+                        '# Use kebab-case\n\n- Code: 129\n- Type: MUST\n' +
+                        '- Active: yes\n- Guideline: https://rules/129\n',
+                },
+            ])
+        })
+
+        it('answers an unknown rule code with invalid params', async () => {
+            await expect(
+                client.readResource({ uri: 'zally://rules/999' })
+            ).rejects.toMatchObject({
+                code: -32602,
+                message: expect.stringContaining('Unknown rule code: 999'),
+            })
+        })
+
+        it('does not leak upstream details when Zally fails', async () => {
+            linter.getCachedLintingRules.mockRejectedValue(
+                new ApiLinterServerNetworkError(
+                    'connect ECONNREFUSED 10.0.0.5:8080'
+                )
+            )
+
+            const error = await client
+                .readResource({ uri: 'zally://rules' })
+                .catch((e: unknown) => e as Error)
+
+            expect((error as Error).message).toMatch(
+                /Reading rules failed: The API linter service is unavailable; try again later \(reference: [0-9a-f-]{36}\)/
+            )
+            expect((error as Error).message).not.toContain('10.0.0.5')
+            expect(logger.error).toHaveBeenCalledWith(
+                'Error in Reading rules',
+                expect.objectContaining({
+                    error: expect.stringContaining('10.0.0.5'),
+                })
+            )
+        })
+
+        it('still lists zally://rules when Zally fails', async () => {
+            linter.getCachedLintingRules.mockRejectedValue(new Error('down'))
+
+            const { resources } = await client.listResources()
+
+            expect(resources.map((r) => r.uri)).toEqual(['zally://rules'])
+            expect(logger.warn).toHaveBeenCalledWith(
+                'Could not list rule resources',
+                { error: 'down' }
+            )
+        })
+
+        it('completes rule codes', async () => {
+            const result = await client.complete({
+                ref: { type: 'ref/resource', uri: 'zally://rules/{code}' },
+                argument: { name: 'code', value: '1' },
+            })
+
+            expect(result.completion.values).toEqual(['129', '134', '150'])
+        })
+    })
+
     describe('list_rules', () => {
         it('returns rules as text and structured content', async () => {
-            linter.getLintingRules.mockResolvedValue(rules)
+            linter.getCachedLintingRules.mockResolvedValue(rules)
 
             const result = await client.callTool({
                 name: 'list_rules',
@@ -376,7 +499,7 @@ describe('McpService', () => {
         })
 
         it('returns a tool error when the linter fails', async () => {
-            linter.getLintingRules.mockRejectedValue(new Error('boom'))
+            linter.getCachedLintingRules.mockRejectedValue(new Error('boom'))
             const result = await client.callTool({
                 name: 'list_rules',
                 arguments: {},
@@ -447,7 +570,7 @@ describe('McpService', () => {
 
     describe('get_rule_categories', () => {
         it('groups rules by type', async () => {
-            linter.getLintingRules.mockResolvedValue(rules)
+            linter.getCachedLintingRules.mockResolvedValue(rules)
 
             const result = await client.callTool({
                 name: 'get_rule_categories',

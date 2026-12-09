@@ -8,11 +8,15 @@
         "type": "git",
         "url": "git@github.com:jbovet/zally-mcp-server.git"
     },
+    "bin": {
+        "zally-mcp-server-stdio": "target/stdio.js"
+    },
     "scripts": {
-        "build": "tsc && chmod 755 target/server.js",
+        "build": "tsc && chmod 755 target/server.js target/stdio.js",
         "start": "node server.js",
         "test": "jest src --coverage --colors --detectOpenHandles --silent",
-        "dev": "npm run build && node target/server.js"
+        "dev": "npm run build && node target/server.js",
+        "stdio": "node target/stdio.js"
     },
     "dependencies": {
         "@modelcontextprotocol/node": "2.1.2",

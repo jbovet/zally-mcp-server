@@ -1,5 +1,6 @@
 import winston from 'winston'
-import { consoleLogFormat, formatMeta } from './logger'
+import { consoleLogFormat, createLogger, formatMeta } from './logger'
+import { Config } from '../config/config'
 
 const MESSAGE = Symbol.for('message')
 const LEVEL = Symbol.for('level')
@@ -52,5 +53,39 @@ describe('consoleLogFormat', () => {
 
     it('prints only the message when there is no metadata', () => {
         expect(render({ service: 'api-linter-mcp' })).toMatch(/ info: hello$/)
+    })
+})
+
+describe('createLogger', () => {
+    const config = {
+        environment: 'development',
+        logging: { level: 'info' },
+    } as Config
+
+    it('writes to stdout by default', () => {
+        const [transport] = createLogger(config).transports as unknown as {
+            stderrLevels: Record<string, unknown>
+        }[]
+
+        expect(Object.keys(transport.stderrLevels)).toEqual([])
+    })
+
+    it('writes every level to stderr, uncolored, in stderr mode', () => {
+        const logger = createLogger(config, { stderr: true })
+        const [transport] = logger.transports as unknown as {
+            stderrLevels: Record<string, unknown>
+        }[]
+        const info = logger.format.transform({
+            level: 'info',
+            [Symbol.for('level')]: 'info',
+            message: 'hello',
+        }) as Record<symbol, string>
+
+        expect(Object.keys(transport.stderrLevels).sort()).toEqual(
+            Object.keys(winston.config.npm.levels).sort()
+        )
+        expect(info[MESSAGE]).toMatch(/ info: hello$/)
+        // eslint-disable-next-line no-control-regex
+        expect(info[MESSAGE]).not.toMatch(/\u001b\[/)
     })
 })

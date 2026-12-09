@@ -88,6 +88,13 @@ describe('config', () => {
         expect(config.metrics.token).toBeUndefined()
     })
 
+    it('caches the rule set for 5 minutes unless RULES_CACHE_TTL_MS says otherwise', () => {
+        expect(
+            loadWith({ RULES_CACHE_TTL_MS: undefined }).rulesCacheTtlMs
+        ).toBe(300_000)
+        expect(loadWith({ RULES_CACHE_TTL_MS: '0' }).rulesCacheTtlMs).toBe(0)
+    })
+
     it('trims METRICS_TOKEN and treats a blank one as unset', () => {
         expect(loadWith({ METRICS_TOKEN: ' tok ' }).metrics.token).toBe('tok')
         expect(loadWith({ METRICS_TOKEN: '   ' }).metrics.token).toBeUndefined()
