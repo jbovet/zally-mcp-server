@@ -1,519 +1,467 @@
-import { McpService } from './mcpService'
+import { createMcpHandler, McpHttpHandler } from '@modelcontextprotocol/server'
+import {
+    Client,
+    StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client'
+import {
+    McpService,
+    SERVER_INFO,
+    buildDesignReviewPrompt,
+    calculateQualityScore,
+} from './mcpService'
 import { ApiLinterService } from './apiLinterService'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { LinterResult, Rule } from '../models/apiLinter'
+import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { AppLogger } from '../utils/logger'
 
-// Mock dependencies
-jest.mock('@modelcontextprotocol/sdk/server/mcp.js')
-jest.mock('./apiLinterService')
-jest.mock('../utils/logger', () => {
-    // Create a mock logger with all required methods
-    const mockLogger = {
-        error: jest.fn(),
-        warn: jest.fn(),
-        info: jest.fn(),
-        http: jest.fn(),
-        debug: jest.fn(),
-        verbose: jest.fn(),
-    }
+jest.mock('../utils/metrics', () => ({
+    Metrics: {
+        recordMcpTool: jest.fn(),
+        recordError: jest.fn(),
+        recordMcpRequest: jest.fn(),
+    },
+}))
 
-    return {
-        getLogger: jest.fn().mockReturnValue(mockLogger),
-        LoggerService: {
-            getInstance: jest.fn().mockReturnValue(mockLogger),
-        },
-        AppLogger: jest.fn(),
-    }
+const violation = (violation_type: string, extra: Partial<Violation> = {}) =>
+    ({
+        title: `${violation_type} violation`,
+        description: 'desc',
+        violation_type,
+        rule_link: 'https://rules/1',
+        paths: ['/pets'],
+        ...extra,
+    }) as Violation
+
+const linterResult = (violations: Violation[]): LinterResult => ({
+    external_id: 'ext-1',
+    message: '',
+    violations,
+    violations_count: new Map(),
 })
 
+const rules: Rule[] = [
+    {
+        title: 'Use kebab-case',
+        type: 'MUST',
+        url: 'https://rules/129',
+        code: '129',
+        isActive: true,
+    },
+    {
+        title: 'Prefer plurals',
+        type: 'SHOULD',
+        url: 'https://rules/134',
+        code: '134',
+        isActive: true,
+    },
+    {
+        title: 'Another must',
+        type: 'MUST',
+        url: 'https://rules/150',
+        code: '150',
+        isActive: false,
+    },
+]
+
 describe('McpService', () => {
-    let mcpService: McpService
-    let mockApiLinterService: jest.Mocked<ApiLinterService>
-    let mockMcpServer: jest.Mocked<McpServer>
-    let mockLogger: jest.Mocked<AppLogger>
-    let mockTool: jest.Mock
-    let mockPrompt: jest.Mock
+    let linter: jest.Mocked<ApiLinterService>
+    let logger: jest.Mocked<AppLogger>
+    let service: McpService
+    let client: Client
+    let handler: McpHttpHandler
 
-    beforeEach(() => {
-        jest.clearAllMocks()
-
-        // Mock McpServer instance and its tool method
-        mockTool = jest.fn().mockReturnValue({ enabled: true })
-        mockPrompt = jest.fn().mockReturnValue({ enabled: true })
-        mockMcpServer = {
-            tool: mockTool,
-            prompt: mockPrompt,
-        } as unknown as jest.Mocked<McpServer>
-
-        // Mock McpServer constructor to return our mock instance
-        ;(McpServer as jest.Mock).mockImplementation(() => mockMcpServer)
-
-        // Mock ApiLinterService
-        mockApiLinterService = {
+    beforeEach(async () => {
+        linter = {
             validateSpecification: jest.fn(),
-            validateSpecificationWithRules: jest.fn(),
+            validateSpecificationIgnoringRules: jest.fn(),
             getLintingRules: jest.fn(),
-            formatLinterResults: jest.fn(),
+            formatLinterResults: jest.fn().mockReturnValue('formatted'),
         } as unknown as jest.Mocked<ApiLinterService>
-
-        // Mock logger
-        mockLogger = {
+        logger = {
             error: jest.fn(),
             warn: jest.fn(),
             info: jest.fn(),
             http: jest.fn(),
             debug: jest.fn(),
-            verbose: jest.fn(),
         } as unknown as jest.Mocked<AppLogger>
 
-        // Create service instance with logger
-        mcpService = new McpService(mockApiLinterService, mockLogger)
+        service = new McpService(linter, logger)
+
+        // Serve the real HTTP handler in-process: the client's fetch calls it
+        // directly, so the full 2026-07-28 path runs without opening a port.
+        handler = createMcpHandler(() => service.createServer())
+        client = new Client(
+            { name: 'test-client', version: '1.0.0' },
+            { versionNegotiation: { mode: 'auto' } }
+        )
+        await client.connect(
+            new StreamableHTTPClientTransport(new URL('http://mcp.test/mcp'), {
+                fetch: (input, init) => handler.fetch(new Request(input, init)),
+            })
+        )
     })
 
-    describe('initialization', () => {
-        it('should create McpServer with correct settings', () => {
-            expect(McpServer).toHaveBeenCalledWith({
-                name: 'ApiLinterServer-Integration',
-                version: '1.0.0',
-            })
+    afterEach(async () => {
+        await client.close()
+        await handler.close()
+    })
 
-            // Verify initialization is logged
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'Initializing MCP server'
-            )
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'MCP server initialized successfully'
+    describe('createServer', () => {
+        it('returns a new instance on every call', () => {
+            expect(service.createServer()).not.toBe(service.createServer())
+        })
+
+        it('negotiates the 2026-07-28 protocol revision', () => {
+            expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
+        })
+
+        it('advertises server info and instructions', () => {
+            expect(client.getServerVersion()).toMatchObject(SERVER_INFO)
+            expect(client.getInstructions()).toContain(
+                'validate_api_specification'
             )
         })
 
-        it('should register tools during initialization', () => {
-            expect(mockMcpServer.tool).toHaveBeenCalledTimes(4)
-
-            // Verify tool registration is logged
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'Registering MCP tools'
-            )
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Registering validate_api_specification tool'
-            )
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Registering list_rules tool'
-            )
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'MCP tools registered successfully'
-            )
-
-            // Verify the validate_api_specification tool registration
-            expect(mockMcpServer.tool).toHaveBeenCalledWith(
-                'validate_api_specification',
-                'Validates an API specification (OpenAPI/Swagger) against API Linter rules',
-                expect.any(Object), // Schema object
-                expect.any(Function) // Callback function
-            )
-
-            // Verify the list_rules tool registration
-            expect(mockMcpServer.tool).toHaveBeenCalledWith(
+        it('lists four read-only tools with output schemas', async () => {
+            const { tools } = await client.listTools()
+            expect(tools.map((t) => t.name).sort()).toEqual([
+                'calculate_api_quality_score',
+                'get_rule_categories',
                 'list_rules',
-                'Lists all available API Linter rules',
-                expect.any(Function) // Callback function
-            )
-        })
-    })
-
-    it('should register prompts during initialization', () => {
-        expect(mockMcpServer.prompt).toHaveBeenCalledTimes(1)
-
-        // Verify prompt registration is logged
-        expect(mockLogger.info).toHaveBeenCalledWith('Registering MCP prompts')
-        expect(mockLogger.debug).toHaveBeenCalledWith(
-            'Registering api_design_review prompt'
-        )
-        expect(mockLogger.info).toHaveBeenCalledWith(
-            'MCP prompts registered successfully'
-        )
-
-        // Verify the api_design_review prompt registration
-        expect(mockMcpServer.prompt).toHaveBeenCalledWith(
-            'api_design_review',
-            'Analyze an API specification and provide design feedback based on best practices',
-            expect.any(Object),
-            expect.any(Function)
-        )
-    })
-
-    describe('getServer', () => {
-        it('should return the McpServer instance', () => {
-            const server = mcpService.getServer()
-            expect(server).toBe(mockMcpServer)
-        })
-    })
-
-    describe('validate_api_specification tool', () => {
-        it('should call apiLinterService.validateSpecification when no ruleIds provided', async () => {
-            // Get the tool registration call args
-            const validateToolArgs = mockTool.mock.calls.find(
-                (call) => call[0] === 'validate_api_specification'
-            )
-
-            // Extract callback function from registration
-            const callback = validateToolArgs[3]
-
-            // Mock data
-            const specContent = 'openapi: 3.0.0'
-            const linterResult: LinterResult = {
-                external_id: 'test',
-                message: 'Test validation',
-                violations: [],
-                violations_count: new Map(),
+                'validate_api_specification',
+            ])
+            for (const tool of tools) {
+                expect(tool.title).toBeTruthy()
+                expect(tool.outputSchema).toBeDefined()
+                expect(tool.annotations).toMatchObject({
+                    readOnlyHint: true,
+                    destructiveHint: false,
+                })
             }
-
-            // Mock service responses
-            mockApiLinterService.validateSpecification.mockResolvedValue(
-                linterResult
-            )
-            mockApiLinterService.formatLinterResults.mockReturnValue(
-                'Formatted results'
-            )
-
-            // Call the tool callback
-            const result = await callback({ spec: specContent })
-
-            // Verify logging occurred
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'Handling validate_api_specification tool request',
-                expect.objectContaining({
-                    specLength: specContent.length,
-                })
-            )
-
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Validating with all active rules',
-                expect.any(Object)
-            )
-
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Formatting validation results',
-                expect.objectContaining({
-                    violationsCount: 0,
-                })
-            )
-
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'Validation completed successfully',
-                expect.objectContaining({
-                    violationsCount: 0,
-                })
-            )
-
-            // Verify service was called correctly
-            expect(
-                mockApiLinterService.validateSpecification
-            ).toHaveBeenCalledWith(specContent)
-            expect(
-                mockApiLinterService.formatLinterResults
-            ).toHaveBeenCalledWith(linterResult)
-
-            // Verify expected response format
-            expect(result).toEqual({
-                content: [
-                    {
-                        type: 'text',
-                        text: 'Validation completed. Found 0 issues.',
-                    },
-                    {
-                        type: 'text',
-                        text: 'Formatted results',
-                    },
-                ],
-            })
         })
+    })
 
-        it('should call apiLinterService.validateSpecificationWithRules when ruleIds provided', async () => {
-            // Get the tool registration call args
-            const validateToolArgs = mockTool.mock.calls.find(
-                (call) => call[0] === 'validate_api_specification'
+    describe('validate_api_specification', () => {
+        it('validates with all rules when no ruleIds are given', async () => {
+            linter.validateSpecification.mockResolvedValue(
+                linterResult([
+                    violation('MUST', { rule_link: null as unknown as string }),
+                ])
             )
 
-            // Extract callback function from registration
-            const callback = validateToolArgs[3]
+            const result = await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: 'openapi: 3.0.0' },
+            })
 
-            // Mock data
-            const specContent = 'openapi: 3.0.0'
-            const ruleIds = ['rule1', 'rule2']
-            const linterResult: LinterResult = {
-                external_id: 'test',
-                message: 'Test validation',
+            expect(linter.validateSpecification).toHaveBeenCalledWith(
+                'openapi: 3.0.0'
+            )
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).not.toHaveBeenCalled()
+            expect(result.isError).toBeFalsy()
+            expect(result.content).toEqual([
+                { type: 'text', text: 'Validation completed. Found 1 issues.' },
+                { type: 'text', text: 'formatted' },
+            ])
+            expect(result.structuredContent).toEqual({
+                violationsCount: 1,
                 violations: [
                     {
-                        title: 'Test Violation',
-                        description: 'This is a test violation',
-                        violation_type: 'MUST',
-                        rule_link: 'https://example.com/rules/1',
-                        paths: ['/test/path'],
-                    },
-                ],
-                violations_count: new Map([['MUST', 1]]),
-            }
-
-            // Mock service responses
-            mockApiLinterService.validateSpecificationWithRules.mockResolvedValue(
-                linterResult
-            )
-            mockApiLinterService.formatLinterResults.mockReturnValue(
-                'Formatted results'
-            )
-
-            // Call the tool callback
-            const result = await callback({ spec: specContent, ruleIds })
-
-            // Verify logging with ruleIds
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'Handling validate_api_specification tool request',
-                expect.objectContaining({
-                    specLength: specContent.length,
-                    ruleIdsCount: ruleIds.length,
-                })
-            )
-
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Validating with specific rule IDs',
-                expect.objectContaining({
-                    ruleIds,
-                })
-            )
-
-            // Verify service was called correctly
-            expect(
-                mockApiLinterService.validateSpecificationWithRules
-            ).toHaveBeenCalledWith(specContent, ruleIds)
-            expect(
-                mockApiLinterService.formatLinterResults
-            ).toHaveBeenCalledWith(linterResult)
-
-            // Verify expected response format
-            expect(result).toEqual({
-                content: [
-                    {
-                        type: 'text',
-                        text: 'Validation completed. Found 1 issues.',
-                    },
-                    {
-                        type: 'text',
-                        text: 'Formatted results',
+                        title: 'MUST violation',
+                        description: 'desc',
+                        violationType: 'MUST',
+                        paths: ['/pets'],
                     },
                 ],
             })
         })
 
-        it('should handle errors during validation', async () => {
-            // Get the tool registration call args
-            const validateToolArgs = mockTool.mock.calls.find(
-                (call) => call[0] === 'validate_api_specification'
+        it('passes ignoreRuleCodes as rules to ignore', async () => {
+            linter.validateSpecificationIgnoringRules.mockResolvedValue(
+                linterResult([])
             )
 
-            // Extract callback function from registration
-            const callback = validateToolArgs[3]
+            const result = await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: '{}', ignoreRuleCodes: ['129', '134'] },
+            })
 
-            // Mock error scenario
-            const testError = new Error('Test validation error')
-            mockApiLinterService.validateSpecification.mockRejectedValue(
-                testError
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).toHaveBeenCalledWith('{}', ['129', '134'])
+            expect(linter.validateSpecification).not.toHaveBeenCalled()
+            expect(logger.warn).not.toHaveBeenCalled()
+            expect(result.structuredContent).toEqual({
+                violationsCount: 0,
+                violations: [],
+            })
+        })
+
+        it('still accepts the deprecated ruleIds and logs a warning', async () => {
+            linter.validateSpecificationIgnoringRules.mockResolvedValue(
+                linterResult([])
             )
 
-            // Call the tool callback
-            const result = await callback({ spec: 'invalid spec' })
+            await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: '{}', ruleIds: ['129'] },
+            })
 
-            // Verify error logging
-            expect(mockLogger.error).toHaveBeenCalledWith(
-                'Error validating API specification',
-                expect.objectContaining({
-                    error: testError,
-                    stack: expect.any(String),
-                })
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).toHaveBeenCalledWith('{}', ['129'])
+            expect(logger.warn).toHaveBeenCalledWith(
+                expect.stringContaining('deprecated ruleIds'),
+                { ruleIds: ['129'] }
+            )
+        })
+
+        it('merges ignoreRuleCodes and ruleIds without duplicates', async () => {
+            linter.validateSpecificationIgnoringRules.mockResolvedValue(
+                linterResult([])
             )
 
-            // Verify error response format
-            expect(result).toEqual({
-                content: [
+            await client.callTool({
+                name: 'validate_api_specification',
+                arguments: {
+                    spec: '{}',
+                    ignoreRuleCodes: ['129', '134'],
+                    ruleIds: ['134', '215'],
+                },
+            })
+
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).toHaveBeenCalledWith('{}', ['129', '134', '215'])
+        })
+
+        it('validates with all rules when the ignore lists are empty', async () => {
+            linter.validateSpecification.mockResolvedValue(linterResult([]))
+
+            await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: '{}', ignoreRuleCodes: [], ruleIds: [] },
+            })
+
+            expect(linter.validateSpecification).toHaveBeenCalledWith('{}')
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).not.toHaveBeenCalled()
+        })
+
+        it('advertises ignoreRuleCodes and marks ruleIds as deprecated', async () => {
+            const { tools } = await client.listTools()
+            const tool = tools.find(
+                (t) => t.name === 'validate_api_specification'
+            )
+            const properties = tool?.inputSchema.properties as Record<
+                string,
+                Record<string, unknown>
+            >
+
+            expect(properties.ignoreRuleCodes).toMatchObject({
+                type: 'array',
+                description: expect.stringContaining('Rule codes to ignore'),
+            })
+            expect(properties.ruleIds).toMatchObject({
+                deprecated: true,
+                description: 'Deprecated: use ignoreRuleCodes.',
+            })
+            expect(tool?.inputSchema.required).toEqual(['spec'])
+        })
+
+        it('returns a tool error when the linter fails', async () => {
+            linter.validateSpecification.mockRejectedValue(
+                new Error('linter down')
+            )
+
+            const result = await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: '{}' },
+            })
+
+            expect(result.isError).toBe(true)
+            expect(result.content).toEqual([
+                {
+                    type: 'text',
+                    text: 'validate_api_specification failed: linter down',
+                },
+            ])
+            expect(logger.error).toHaveBeenCalled()
+        })
+
+        it('rejects calls without the required spec argument', async () => {
+            const result = await client.callTool({
+                name: 'validate_api_specification',
+                arguments: {},
+            })
+            expect(result.isError).toBe(true)
+            expect(linter.validateSpecification).not.toHaveBeenCalled()
+        })
+    })
+
+    describe('list_rules', () => {
+        it('returns rules as text and structured content', async () => {
+            linter.getLintingRules.mockResolvedValue(rules)
+
+            const result = await client.callTool({
+                name: 'list_rules',
+                arguments: {},
+            })
+
+            expect(result.structuredContent).toEqual({
+                count: 3,
+                rules: [
                     {
-                        type: 'text',
-                        text: 'Error validating specification: Test validation error',
+                        code: '129',
+                        title: 'Use kebab-case',
+                        type: 'MUST',
+                        url: 'https://rules/129',
+                        isActive: true,
+                    },
+                    {
+                        code: '134',
+                        title: 'Prefer plurals',
+                        type: 'SHOULD',
+                        url: 'https://rules/134',
+                        isActive: true,
+                    },
+                    {
+                        code: '150',
+                        title: 'Another must',
+                        type: 'MUST',
+                        url: 'https://rules/150',
+                        isActive: false,
                     },
                 ],
-                isError: true,
+            })
+            const [text] = result.content as Array<{ text: string }>
+            expect(text.text).toContain(
+                'Rule: Use kebab-case (code: 129) - https://rules/129'
+            )
+        })
+
+        it('returns a tool error when the linter fails', async () => {
+            linter.getLintingRules.mockRejectedValue(new Error('boom'))
+            const result = await client.callTool({
+                name: 'list_rules',
+                arguments: {},
+            })
+            expect(result.isError).toBe(true)
+        })
+    })
+
+    describe('calculate_api_quality_score', () => {
+        it('returns the score as structured content', async () => {
+            linter.validateSpecification.mockResolvedValue(
+                linterResult([violation('MUST'), violation('SHOULD')])
+            )
+
+            const result = await client.callTool({
+                name: 'calculate_api_quality_score',
+                arguments: { spec: '{}' },
+            })
+
+            expect(result.structuredContent).toEqual({
+                value: 5,
+                rating: 'Poor',
+                breakdown: { must: 1, should: 1, may: 0, hint: 0 },
+                totalViolations: 2,
+                goalAchieved: false,
+            })
+            const [text] = result.content as Array<{ text: string }>
+            expect(text.text).toContain('5/10 (Poor)')
+        })
+    })
+
+    describe('calculateQualityScore', () => {
+        it.each([
+            [[], 10, 'Perfect'],
+            [[violation('HINT')], 7, 'Good'],
+            [[violation('MAY'), violation('info')], 7, 'Good'],
+            [[violation('error')], 5, 'Poor'],
+            [Array.from({ length: 10 }, () => violation('MUST')), 5, 'Poor'],
+            [
+                Array.from({ length: 11 }, () => violation('MUST')),
+                2,
+                'Critical',
+            ],
+        ])('scores %# correctly', (violations, value, rating) => {
+            const score = calculateQualityScore(violations as Violation[])
+            expect(score.value).toBe(value)
+            expect(score.rating).toBe(rating)
+            expect(score.goalAchieved).toBe(violations.length === 0)
+        })
+
+        it('counts severities', () => {
+            const score = calculateQualityScore([
+                violation('MUST'),
+                violation('warning'),
+                violation('MAY'),
+                violation('HINT'),
+                violation(''),
+            ])
+            // An empty violation_type defaults to SHOULD
+            expect(score.breakdown).toEqual({
+                must: 1,
+                should: 2,
+                may: 1,
+                hint: 1,
             })
         })
     })
 
-    describe('list_rules tool', () => {
-        it('should call apiLinterService.getLintingRules and format the response', async () => {
-            // Get the tool registration call args directly from mockTool.mock.calls
-            // Looking for the call that was used to register 'list_rules'
-            const listRulesCalls = mockTool.mock.calls.filter(
-                (call) => call[0] === 'list_rules'
-            )
+    describe('get_rule_categories', () => {
+        it('groups rules by type', async () => {
+            linter.getLintingRules.mockResolvedValue(rules)
 
-            // Since the implementation uses:
-            // this.server.tool('list_rules', 'Lists all available API Linter rules', async () => {...})
-            // The callback is at index 2 (third argument)
-            const callback = listRulesCalls[0][2]
+            const result = await client.callTool({
+                name: 'get_rule_categories',
+                arguments: {},
+            })
 
-            // Mock data
-            const mockRules: Rule[] = [
-                {
-                    title: 'Rule 1',
-                    type: 'MUST',
-                    url: 'https://example.com/rules/1',
-                    code: 'RULE_1',
-                    isActive: true,
-                    wmRuleId: 'WM001',
-                },
-                {
-                    title: 'Rule 2',
-                    type: 'SHOULD',
-                    url: 'https://example.com/rules/2',
-                    code: 'RULE_2',
-                    isActive: false,
-                    wmRuleId: 'WM002',
-                },
-            ]
-
-            // Mock service response
-            mockApiLinterService.getLintingRules.mockResolvedValue(mockRules)
-
-            // Call the tool callback
-            const result = await callback()
-
-            // Verify logging
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'Handling list_rules tool request',
-                expect.any(Object)
-            )
-
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Fetching rules from API linter service',
-                expect.any(Object)
-            )
-
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'Successfully fetched rules',
-                expect.objectContaining({
-                    count: 2,
-                })
-            )
-
-            // Verify service was called correctly
-            expect(mockApiLinterService.getLintingRules).toHaveBeenCalled()
-
-            // Verify expected response format
-            expect(result).toEqual({
-                content: expect.arrayContaining([
-                    expect.objectContaining({
-                        type: 'text',
-                        text: expect.stringContaining(
-                            'Rule: Rule 1 (ID: WM001)'
-                        ),
-                    }),
-                    expect.objectContaining({
-                        type: 'text',
-                        text: expect.stringContaining(
-                            'Rule: Rule 2 (ID: WM002)'
-                        ),
-                    }),
-                ]),
-                rules: mockRules,
+            expect(result.structuredContent).toEqual({
                 count: 2,
-                timestamp: expect.any(String),
+                categories: [
+                    {
+                        name: 'MUST',
+                        description: 'Use kebab-case',
+                        ruleCount: 2,
+                    },
+                    {
+                        name: 'SHOULD',
+                        description: 'Prefer plurals',
+                        ruleCount: 1,
+                    },
+                ],
             })
         })
     })
 
     describe('api_design_review prompt', () => {
-        it('should handle the api_design_review prompt callback correctly', async () => {
-            // Get the prompt registration call args
-            const promptArgs = mockPrompt.mock.calls.find(
-                (call) => call[0] === 'api_design_review'
-            )
-
-            // Extract callback function from registration
-            const callback = promptArgs[3]
-
-            // Mock input data
-            const specification = 'openapi: 3.0.0'
-            const focusAreas = 'security,naming'
-
-            // Call the prompt callback
-            const result = await callback({ specification, focusAreas })
-
-            // Verify logging
-            expect(mockLogger.info).toHaveBeenCalledWith(
-                'Handling api_design_review prompt request',
-                expect.objectContaining({
-                    specLength: specification.length,
-                    focusAreas,
-                })
-            )
-
-            expect(mockLogger.debug).toHaveBeenCalledWith(
-                'Creating prompt template response',
-                expect.any(Object)
-            )
-
-            // Verify expected response format
-            expect(result).toEqual({
-                messages: [
-                    {
-                        role: 'user',
-                        content: {
-                            type: 'text',
-                            text: expect.stringContaining(
-                                'You are an API design expert reviewing an OpenAPI/Swagger specification'
-                            ),
-                        },
-                    },
-                ],
+        it('fills the specification and focus areas into the prompt', async () => {
+            const result = await client.getPrompt({
+                name: 'api_design_review',
+                arguments: {
+                    specification: 'openapi: 3.1.0 # MARKER',
+                    focusAreas: 'security,naming',
+                },
             })
 
-            // Verify that the template contains the input data
-            const textContent = result.messages[0].content.text
-            expect(textContent).toContain('{{specification}}')
-            expect(textContent).toContain('{{#if focusAreas}}')
-            expect(textContent).toContain(
-                'Focus specifically on these areas: {{focusAreas}}'
+            expect(result.messages).toHaveLength(1)
+            const text = (result.messages[0].content as { text: string }).text
+            expect(text).toContain('openapi: 3.1.0 # MARKER')
+            expect(text).toContain(
+                'Focus specifically on these areas: security,naming'
             )
+            expect(text).not.toContain('{{')
         })
 
-        it('should handle errors in api_design_review prompt handler', async () => {
-            // Get the prompt registration call args
-            const promptArgs = mockPrompt.mock.calls.find(
-                (call) => call[0] === 'api_design_review'
-            )
-
-            // Extract callback function from registration
-            const callback = promptArgs[3]
-
-            // Set up a scenario where debug throws an error
-            mockLogger.debug.mockImplementationOnce(() => {
-                throw new Error('Debug logging error')
-            })
-
-            // Mock input data
-            const specification = 'openapi: 3.0.0'
-
-            // Call the prompt callback and expect it to throw
-            await expect(callback({ specification })).rejects.toThrow(
-                'Debug logging error'
-            )
-
-            // Verify error logging
-            expect(mockLogger.error).toHaveBeenCalledWith(
-                'Error processing api_design_review prompt',
-                expect.objectContaining({
-                    error: expect.any(Error),
-                    stack: expect.any(String),
-                })
-            )
+        it('omits the focus line when no focus areas are given', () => {
+            const text = buildDesignReviewPrompt('spec')
+            expect(text).toContain('spec')
+            expect(text).not.toContain('Focus specifically')
         })
     })
 })

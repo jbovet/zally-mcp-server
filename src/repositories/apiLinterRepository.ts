@@ -45,20 +45,20 @@ export class ApiLinterRepository {
     }
 
     /**
-     * Validates an API specification against configured linting rules
+     * Validates an API specification against the linter's active rules.
      * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
-     * @param activeRuleIds - Optional array of rule IDs to validate against (if not provided, all active rules are used)
+     * @param ignoreRuleIds - Optional rule IDs (rule codes) to skip during validation
      * @returns Promise with validation results containing any issues found
      */
     async validateSpecification(
         specContent: string,
-        activeRuleIds?: string[]
+        ignoreRuleIds?: string[]
     ): Promise<LinterResult> {
         this.logger.debug(
             'Validating specification against API Linter server',
             {
                 specLength: specContent.length,
-                ruleIdsCount: activeRuleIds?.length,
+                ignoreRuleIdsCount: ignoreRuleIds?.length,
             }
         )
 
@@ -67,7 +67,7 @@ export class ApiLinterRepository {
 
             const result = await this.apiLinterClient.validateSpec(
                 specContent,
-                activeRuleIds
+                ignoreRuleIds
             )
 
             const duration = Date.now() - startTime
@@ -82,46 +82,10 @@ export class ApiLinterRepository {
                 'Error validating specification with API Linter server',
                 {
                     error,
-                    ruleIdsCount: activeRuleIds?.length,
+                    ignoreRuleIdsCount: ignoreRuleIds?.length,
                     stack: error instanceof Error ? error.stack : undefined,
                 }
             )
-            throw error
-        }
-    }
-
-    /**
-     * Gets active rules and validates a specification against them
-     * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
-     * @returns Promise with validation results containing any issues found
-     */
-    async validateSpecificationWithActiveRules(
-        specContent: string
-    ): Promise<LinterResult> {
-        this.logger.debug('Validating specification with active rules')
-
-        try {
-            // Get all rules
-            this.logger.debug('Fetching active rules for validation')
-            const rules = await this.getRules(true)
-
-            // Filter active rules and extract their IDs
-            const activeRuleIds = rules
-                .filter((rule) => rule.isActive)
-                .map((rule) => rule.wmRuleId)
-
-            this.logger.debug('Filtered active rules for validation', {
-                totalRules: rules.length,
-                activeRuleCount: activeRuleIds.length,
-            })
-
-            // Validate with active rule IDs
-            return this.validateSpecification(specContent, activeRuleIds)
-        } catch (error) {
-            this.logger.error('Error in validateSpecificationWithActiveRules', {
-                error,
-                stack: error instanceof Error ? error.stack : undefined,
-            })
             throw error
         }
     }

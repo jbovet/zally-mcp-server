@@ -7,17 +7,23 @@ A TypeScript client library for interacting with the API Linter service via the 
 This client allows you to easily integrate with API Linter services that expose their functionality through the Model Context Protocol (MCP). It provides a simple, type-safe interface to:
 
 - Validate API specifications against linting rules
-- List available linting rules
+- List available linting rules and rule categories
+- Calculate a 0-10 API quality score
 - Get AI-powered API design reviews
+
+Version 2 is built on the MCP TypeScript SDK v2. It negotiates MCP protocol revision
+2026-07-28 with servers that support it and falls back to the 2025 `initialize`
+handshake for older servers. Results come from the tools' `structuredContent`, so
+they no longer depend on the wording of the server's text output.
 
 ## Installation
 
 //TODO
 
-Note: This library has a peer dependency on `@modelcontextprotocol/sdk`. If you don't already have it installed, you'll need to add it:
+Note: This library has a peer dependency on `@modelcontextprotocol/client` (v2) and needs Node.js 20 or later:
 
 ```bash
-npm install @modelcontextprotocol/sdk
+npm install @modelcontextprotocol/client
 ```
 
 ## Basic Usage
@@ -45,6 +51,11 @@ console.log(`Found ${result.violationCount} violations`)
 const rules = await client.listRules()
 console.log(`Found ${rules.length} rules`)
 
+// Quality score and rule categories
+const score = await client.calculateQualityScore(specContent)
+console.log(`Quality: ${score.value}/10 (${score.rating})`)
+const categories = await client.getRuleCategories()
+
 // Get an API design review
 const review = await client.getApiDesignReview(specContent, 'security,naming')
 console.log('API Design Review prompt generated')
@@ -70,15 +81,15 @@ removeListener()
 
 ### Session Management
 
-For explicit cleanup of server resources, you can terminate the session:
-
-```typescript
-await client.terminateSession()
-```
+The API Linter MCP server is stateless, so there is no session to clean up.
+`terminateSession()` only does something against servers that keep 2025-era
+sessions.
 
 ### Error Handling
 
-The client wraps internal errors with descriptive messages:
+The client wraps errors with descriptive messages. Tool execution errors reported by
+the server (`isError: true`, for example when the linter backend is down) are thrown
+as exceptions too:
 
 ```typescript
 try {
@@ -140,6 +151,7 @@ constructor(
     clientVersion?: string;
     timeout?: number;
     debug?: boolean;
+    fetch?: typeof fetch; // custom fetch for every HTTP request
   }
 )
 ```
@@ -149,11 +161,14 @@ constructor(
 - `connect(): Promise<void>` - Connects to the API Linter MCP server
 - `disconnect(): Promise<void>` - Disconnects from the server
 - `getConnectionStatus(): boolean` - Checks if the client is connected
+- `getProtocolVersion(): string | undefined` - The negotiated MCP protocol revision
 - `onNotification(listener: (level: string, message: string) => void): () => void` - Registers a notification listener
-- `validateApiSpecification(specContent: string, ruleIds?: string[]): Promise<ApiLinterValidationResult>` - Validates an API specification
+- `validateApiSpecification(specContent: string, ignoreRuleCodes?: string[]): Promise<ApiLinterValidationResult>` - Validates an API specification against all active rules except the ones in `ignoreRuleCodes`, using the `code` values from `listRules()` (e.g. `'215'`)
 - `listRules(): Promise<ApiLinterRule[]>` - Lists all available API linting rules
+- `calculateQualityScore(specContent: string): Promise<ApiQualityScore>` - Calculates a 0-10 quality score
+- `getRuleCategories(): Promise<ApiRuleCategory[]>` - Lists rule categories with rule counts
 - `getApiDesignReview(specContent: string, focusAreas?: string): Promise<ApiDesignReviewResult>` - Gets an AI-powered design review
-- `terminateSession(): Promise<void>` - Terminates the current session with the server
+- `terminateSession(): Promise<void>` - Ends the HTTP session on servers that keep one (no-op against the API Linter server)
 
 ### Types
 
@@ -164,7 +179,7 @@ interface ApiLinterValidationResult {
     message: string
     violations: ApiLinterViolation[]
     violationCount: number
-    validationSuccess?: boolean
+    validationSuccess: boolean
     rawContent?: string
 }
 ```
@@ -176,10 +191,34 @@ interface ApiLinterViolation {
     index: number
     title: string
     description: string
-    path: string
+    path: string // comma-separated paths
+    paths: string[]
     type: string
+    ruleLink?: string
     startLine?: number
     endLine?: number
+}
+```
+
+#### `ApiQualityScore`
+
+```typescript
+interface ApiQualityScore {
+    value: number // 2, 5, 7 or 10
+    rating: 'Critical' | 'Poor' | 'Good' | 'Perfect'
+    breakdown: { must: number; should: number; may: number; hint: number }
+    totalViolations: number
+    goalAchieved: boolean
+}
+```
+
+#### `ApiRuleCategory`
+
+```typescript
+interface ApiRuleCategory {
+    name: string
+    description: string
+    ruleCount: number
 }
 ```
 
@@ -187,8 +226,8 @@ interface ApiLinterViolation {
 
 ```typescript
 interface ApiLinterRule {
+    code: string // e.g. '215'; pass it in ignoreRuleCodes to ignore the rule
     title: string
-    wmRuleId: string
     type?: string
     url?: string
     isActive?: boolean
@@ -214,7 +253,17 @@ interface ApiDesignReviewResult {
 
 2. **Timeout errors**: For large API specifications, you may need to increase the timeout value when creating the client.
 
-3. **Session termination fails**: Some servers don't support session termination. This is not an error, and the client will handle it gracefully.
+3. **"the server returned no structured content"**: the server predates structured tool output. Upgrade the API Linter MCP server, or use version 1.x of this client.
+
+## Migrating from 1.x
+
+- Peer dependency: `@modelcontextprotocol/sdk` was replaced by `@modelcontextprotocol/client` (v2). Node.js 20+ is required.
+- Results are read from `structuredContent` instead of parsing the text output. `ApiLinterViolation.type` now always holds the violation's own severity, and `paths` and `ruleLink` were added.
+- `ApiLinterRule.wmRuleId` was replaced by `code`, the rule identifier Zally uses.
+- The second argument of `validateApiSpecification` is `ignoreRuleCodes`: rule codes to skip. It is sent to the server as `ignoreRuleCodes` (the tool still accepts the deprecated `ruleIds`).
+- Tool errors reported by the server now throw instead of returning an empty result.
+- `validationSuccess` is always set.
+- New methods: `calculateQualityScore`, `getRuleCategories`, `getProtocolVersion`.
 
 ## Contributing
 

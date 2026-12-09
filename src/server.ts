@@ -130,11 +130,16 @@ async function main() {
         // Initialize the metrics endpoint
         new MetricsController(app, logger)
 
-        // Initialize the MCP streamable HTTP controller
-        new StreamableHttpController(app, mcpService.getServer(), logger)
+        // Initialize the MCP streamable HTTP controller (one MCP server per request)
+        const mcpController = new StreamableHttpController(
+            app,
+            () => mcpService.createServer(),
+            logger,
+            config.allowedOrigins
+        )
 
         // Start the server
-        app.listen(config.port, () => {
+        const httpServer = app.listen(config.port, () => {
             logger.info(
                 `MCP Server running in Streamable HTTP connections mode on endpoint http://localhost:${config.port}/mcp`
             )
@@ -145,6 +150,19 @@ async function main() {
                 `Metrics endpoint available at http://localhost:${config.port}/metrics`
             )
         })
+
+        // Graceful shutdown
+        const shutdown = (signal: string) => {
+            logger.info(`Received ${signal}, shutting down`)
+            mcpController
+                .close()
+                .catch((error) =>
+                    logger.error('Error closing MCP handler', { error })
+                )
+                .finally(() => httpServer.close(() => process.exit(0)))
+        }
+        process.once('SIGTERM', () => shutdown('SIGTERM'))
+        process.once('SIGINT', () => shutdown('SIGINT'))
     } catch (error) {
         // If logger is initialized, use it; otherwise fallback to console
         try {

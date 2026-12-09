@@ -1,6 +1,6 @@
 {
     "name": "zally-mcp-server-sdk",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "description": "TypeScript client SDK for the API Linter MCP server",
     "main": "dist/index.js",
     "types": "dist/index.d.ts",
@@ -10,7 +10,7 @@
         "LICENSE"
     ],
     "scripts": {
-        "build": "tsc",
+        "build": "rm -rf dist && tsc -p tsconfig.build.json",
         "test": "jest src --coverage --colors --detectOpenHandles --silent",
         "lint": "eslint src --ext .ts",
         "format": "prettier --write \"src/**/*.ts\"",
@@ -34,10 +34,11 @@
     },
     "dependencies": {},
     "peerDependencies": {
-        "@modelcontextprotocol/sdk": "1.12.1"
+        "@modelcontextprotocol/client": "^2.5.0"
     },
     "devDependencies": {
-        "@modelcontextprotocol/sdk": "1.12.1",
+        "@modelcontextprotocol/client": "2.5.0",
+        "@modelcontextprotocol/server": "2.5.0",
         "@types/jest": "29.5.14",
         "@types/node": "22.15.26",
         "@typescript-eslint/eslint-plugin": "8.31.1",
@@ -47,9 +48,10 @@
         "prettier": "3.5.3",
         "ts-jest": "29.3.4",
         "ts-node": "10.9.2",
-        "typescript": "5.8.3"
+        "typescript": "5.8.3",
+        "zod": "4.6.7"
     },
     "engines": {
-        "node": ">=16.0.0"
+        "node": ">=20"
     }
 }

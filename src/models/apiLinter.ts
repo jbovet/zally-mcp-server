@@ -8,9 +8,8 @@
  * @property {string} title - The human-readable name of the rule
  * @property {string} type - The category or type classification of the rule
  * @property {string} url - Documentation link for the rule
- * @property {string} code - The implementation code identifier for the rule
+ * @property {string} code - Unique identifier of the rule (e.g. "215"); also used to ignore it during validation
  * @property {boolean} isActive - Whether the rule is currently enabled
- * @property {string} wmRuleId - Unique identifier for the rule
  */
 interface Rule {
     title: string
@@ -18,7 +17,6 @@ interface Rule {
     url: string
     code: string
     isActive: boolean
-    wmRuleId: string
 }
 
 /**

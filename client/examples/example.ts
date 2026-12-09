@@ -9,7 +9,10 @@ import path from 'path'
  * 1. Connecting to the API Linter MCP server
  * 2. Validating an API specification
  * 3. Listing available linting rules
- * 4. Getting an API design reviewnpm run example
+ * 4. Calculating a quality score and listing rule categories
+ * 5. Getting an API design review
+ *
+ * Run with: npm run example
  */
 async function main() {
     // Create an API Linter client with debug mode enabled
@@ -29,7 +32,9 @@ async function main() {
         // Step 1: Connect to the API Linter MCP server
         console.log('Connecting to API Linter MCP server...')
         await client.connect()
-        console.log('Connected successfully!')
+        console.log(
+            `Connected successfully (protocol ${client.getProtocolVersion()})`
+        )
         console.log(
             'Connection status:',
             client.getConnectionStatus() ? 'Connected' : 'Disconnected'
@@ -93,7 +98,7 @@ paths:
         if (rules.length > 0) {
             console.log('\nSample rules:')
             rules.slice(0, 3).forEach((rule) => {
-                console.log(`- ${rule.title} (ID: ${rule.wmRuleId})`)
+                console.log(`- ${rule.title} (code: ${rule.code})`)
                 if (rule.url) {
                     console.log(`  Documentation: ${rule.url}`)
                 }
@@ -101,7 +106,19 @@ paths:
             })
         }
 
-        // Step 5: Get an API design review
+        // Step 5: Quality score and rule categories
+        console.log('\n=== API Quality Score ===')
+        const score = await client.calculateQualityScore(apiSpec)
+        console.log(`Score: ${score.value}/10 (${score.rating})`)
+        console.log('Breakdown:', score.breakdown)
+
+        console.log('\n=== Rule Categories ===')
+        const categories = await client.getRuleCategories()
+        categories.forEach((category) => {
+            console.log(`- ${category.name}: ${category.ruleCount} rules`)
+        })
+
+        // Step 6: Get an API design review
         console.log('\n=== Getting API Design Review ===')
         const focusAreas = 'security,naming,consistency'
         console.log(`Generating review with focus on: ${focusAreas}`)
@@ -133,16 +150,6 @@ paths:
 
         // Remove notification listener
         removeListener()
-
-        // Terminate session
-        try {
-            await client.terminateSession()
-            console.log('Session terminated')
-        } catch (error) {
-            console.log(
-                'Session termination not supported by server (this is normal for some servers)'
-            )
-        }
 
         // Disconnect from server
         await client.disconnect()

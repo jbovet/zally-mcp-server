@@ -1,19 +1,7 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import {
-    LoggingMessageNotificationSchema,
-    ResourceListChangedNotificationSchema,
-    ListResourcesResultSchema,
-    ListToolsRequest,
-    ListToolsResultSchema,
-    CallToolRequest,
-    CallToolResultSchema,
-    ListPromptsRequest,
-    ListPromptsResultSchema,
-    GetPromptRequest,
-    GetPromptResultSchema,
-    ListResourcesRequest,
-} from '@modelcontextprotocol/sdk/types.js'
+    Client,
+    StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client'
 import { createInterface } from 'node:readline'
 import fs from 'fs/promises'
 import path from 'path'
@@ -62,7 +50,7 @@ function printHelp(): void {
         '  validate-api <filename>    - Validate API specification from file'
     )
     console.log(
-        '  validate-api-rules <filename> <ruleId1,ruleId2,...> - Validate with specific rules'
+        '  validate-api-rules <filename> <code1,code2,...> - Validate ignoring the given rule codes'
     )
     console.log('  list-prompts               - List available prompts')
     console.log(
@@ -139,12 +127,15 @@ function commandLoop(): void {
                 case 'validate-api-rules':
                     if (args.length < 3) {
                         console.log(
-                            'Usage: validate-api-rules <filename> <ruleId1,ruleId2,...>'
+                            'Usage: validate-api-rules <filename> <code1,code2,...>'
                         )
                     } else {
                         const filename = args[1]
-                        const ruleIds = args[2].split(',')
-                        await validateApiWithRules(filename, ruleIds)
+                        const ignoreRuleCodes = args[2].split(',')
+                        await validateApiIgnoringRules(
+                            filename,
+                            ignoreRuleCodes
+                        )
                     }
                     break
 
@@ -213,10 +204,12 @@ async function connect(url?: string): Promise<void> {
 
     try {
         // Create a new client
-        client = new Client({
-            name: 'api-linter-client',
-            version: '1.0.0',
-        })
+        // 'auto' probes server/discover (2026-07-28) and falls back to the
+        // 2025 initialize handshake for older servers.
+        client = new Client(
+            { name: 'api-linter-client', version: '1.0.0' },
+            { versionNegotiation: { mode: 'auto' } }
+        )
         client.onerror = (error) => {
             console.error('\x1b[31mClient error:', error, '\x1b[0m')
         }
@@ -227,7 +220,7 @@ async function connect(url?: string): Promise<void> {
 
         // Set up notification handlers
         client.setNotificationHandler(
-            LoggingMessageNotificationSchema,
+            'notifications/message',
             (notification) => {
                 notificationCount++
                 console.log(
@@ -239,8 +232,8 @@ async function connect(url?: string): Promise<void> {
         )
 
         client.setNotificationHandler(
-            ResourceListChangedNotificationSchema,
-            async (_) => {
+            'notifications/resources/list_changed',
+            async () => {
                 console.log(`\nResource list changed notification received!`)
                 try {
                     if (!client) {
@@ -249,13 +242,7 @@ async function connect(url?: string): Promise<void> {
                         )
                         return
                     }
-                    const resourcesResult = await client.request(
-                        {
-                            method: 'resources/list',
-                            params: {},
-                        },
-                        ListResourcesResultSchema
-                    )
+                    const resourcesResult = await client.listResources()
                     console.log(
                         'Available resources count:',
                         resourcesResult.resources.length
@@ -274,7 +261,9 @@ async function connect(url?: string): Promise<void> {
         await client.connect(transport)
         sessionId = transport.sessionId
         console.log('Transport created with session ID:', sessionId)
-        console.log('Connected to MCP server')
+        console.log(
+            `Connected to MCP server (protocol ${client.getNegotiatedProtocolVersion()})`
+        )
     } catch (error) {
         console.error('Failed to connect:', error)
         client = null
@@ -344,14 +333,7 @@ async function listTools(): Promise<void> {
     }
 
     try {
-        const toolsRequest: ListToolsRequest = {
-            method: 'tools/list',
-            params: {},
-        }
-        const toolsResult = await client.request(
-            toolsRequest,
-            ListToolsResultSchema
-        )
+        const toolsResult = await client.listTools()
 
         console.log('Available tools:')
         if (toolsResult.tools.length === 0) {
@@ -411,9 +393,9 @@ async function validateApi(filename: string): Promise<void> {
     }
 }
 
-async function validateApiWithRules(
+async function validateApiIgnoringRules(
     filename: string,
-    ruleIds: string[]
+    ignoreRuleCodes: string[]
 ): Promise<void> {
     if (!client) {
         console.log('Not connected to server.')
@@ -428,11 +410,10 @@ async function validateApiWithRules(
         const fileContent = await fs.readFile(filePath, 'utf8')
         console.log(`File loaded (${fileContent.length} bytes)`)
 
-        // Call the validate_api_specification tool with the file content and rule IDs
-        console.log(`Validating with specific rules: ${ruleIds.join(', ')}`)
+        console.log(`Validating ignoring rules: ${ignoreRuleCodes.join(', ')}`)
         await callTool('validate_api_specification', {
             spec: fileContent,
-            ruleIds: ruleIds,
+            ignoreRuleCodes,
         })
     } catch (error) {
         console.log(`Error validating API specification: ${error}`)
@@ -449,22 +430,17 @@ async function callTool(
     }
 
     try {
-        const request: CallToolRequest = {
-            method: 'tools/call',
-            params: {
-                name,
-                arguments: args,
-            },
-        }
-
         console.log(`Calling tool '${name}' with args:`, args)
         const onLastEventIdUpdate = (event: string) => {
             notificationsToolLastEventId = event
         }
-        const result = await client.request(request, CallToolResultSchema, {
-            resumptionToken: notificationsToolLastEventId,
-            onresumptiontoken: onLastEventIdUpdate,
-        })
+        const result = await client.callTool(
+            { name, arguments: args },
+            {
+                resumptionToken: notificationsToolLastEventId,
+                onresumptiontoken: onLastEventIdUpdate,
+            }
+        )
 
         console.log('Tool result:')
         result.content.forEach((item) => {
@@ -486,14 +462,7 @@ async function listPrompts(): Promise<void> {
     }
 
     try {
-        const promptsRequest: ListPromptsRequest = {
-            method: 'prompts/list',
-            params: {},
-        }
-        const promptsResult = await client.request(
-            promptsRequest,
-            ListPromptsResultSchema
-        )
+        const promptsResult = await client.listPrompts()
         console.log('Available prompts:')
         if (promptsResult.prompts.length === 0) {
             console.log('  No prompts available')
@@ -517,21 +486,17 @@ async function getPrompt(
     }
 
     try {
-        const promptRequest: GetPromptRequest = {
-            method: 'prompts/get',
-            params: {
-                name,
-                arguments: args as Record<string, string>,
-            },
-        }
-
-        const promptResult = await client.request(
-            promptRequest,
-            GetPromptResultSchema
-        )
+        const promptResult = await client.getPrompt({
+            name,
+            arguments: args as Record<string, string>,
+        })
         console.log('Prompt template:')
         promptResult.messages.forEach((msg, index) => {
-            console.log(`  [${index + 1}] ${msg.role}: ${msg.content.text}`)
+            const text =
+                msg.content.type === 'text'
+                    ? msg.content.text
+                    : `[${msg.content.type} content]`
+            console.log(`  [${index + 1}] ${msg.role}: ${text}`)
         })
     } catch (error) {
         console.log(`Error getting prompt ${name}: ${error}`)
@@ -545,14 +510,7 @@ async function listResources(): Promise<void> {
     }
 
     try {
-        const resourcesRequest: ListResourcesRequest = {
-            method: 'resources/list',
-            params: {},
-        }
-        const resourcesResult = await client.request(
-            resourcesRequest,
-            ListResourcesResultSchema
-        )
+        const resourcesResult = await client.listResources()
 
         console.log('Available resources:')
         if (resourcesResult.resources.length === 0) {
