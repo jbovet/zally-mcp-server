@@ -181,26 +181,48 @@ export class McpService {
                     spec: z
                         .string()
                         .describe('API specification in JSON or YAML format'),
-                    ruleIds: z
+                    ignoreRuleCodes: z
                         .array(z.string())
                         .optional()
                         .describe(
                             'Rule codes to ignore during validation (the `code` values returned by list_rules, e.g. "215")'
                         ),
+                    ruleIds: z
+                        .array(z.string())
+                        .optional()
+                        .describe('Deprecated: use ignoreRuleCodes.')
+                        .meta({ deprecated: true }),
                 }),
                 outputSchema: validationOutputSchema,
                 annotations: READ_ONLY_ANNOTATIONS,
             },
-            async ({ spec, ruleIds }) =>
-                this.runTool(
+            async ({ spec, ignoreRuleCodes, ruleIds }) => {
+                if (ruleIds?.length) {
+                    this.logger.warn(
+                        'validate_api_specification received deprecated ruleIds; use ignoreRuleCodes',
+                        { ruleIds }
+                    )
+                }
+                // Accept both names while ruleIds is deprecated.
+                const ignored = [
+                    ...new Set([
+                        ...(ignoreRuleCodes ?? []),
+                        ...(ruleIds ?? []),
+                    ]),
+                ]
+
+                return this.runTool(
                     'validate_api_specification',
-                    { specLength: spec.length, ruleIdsCount: ruleIds?.length },
+                    {
+                        specLength: spec.length,
+                        ignoredRuleCount: ignored.length,
+                    },
                     async () => {
                         const results: LinterResult =
-                            ruleIds && ruleIds.length > 0
+                            ignored.length > 0
                                 ? await this.apiLinterService.validateSpecificationIgnoringRules(
                                       spec,
-                                      ruleIds
+                                      ignored
                                   )
                                 : await this.apiLinterService.validateSpecification(
                                       spec
@@ -228,6 +250,7 @@ export class McpService {
                         }
                     }
                 )
+            }
         )
 
         server.registerTool(

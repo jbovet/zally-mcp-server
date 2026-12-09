@@ -177,23 +177,98 @@ describe('McpService', () => {
             })
         })
 
-        it('passes ruleIds through as rules to ignore', async () => {
+        it('passes ignoreRuleCodes as rules to ignore', async () => {
             linter.validateSpecificationIgnoringRules.mockResolvedValue(
                 linterResult([])
             )
 
             const result = await client.callTool({
                 name: 'validate_api_specification',
-                arguments: { spec: '{}', ruleIds: ['129', '134'] },
+                arguments: { spec: '{}', ignoreRuleCodes: ['129', '134'] },
             })
 
             expect(
                 linter.validateSpecificationIgnoringRules
             ).toHaveBeenCalledWith('{}', ['129', '134'])
+            expect(linter.validateSpecification).not.toHaveBeenCalled()
+            expect(logger.warn).not.toHaveBeenCalled()
             expect(result.structuredContent).toEqual({
                 violationsCount: 0,
                 violations: [],
             })
+        })
+
+        it('still accepts the deprecated ruleIds and logs a warning', async () => {
+            linter.validateSpecificationIgnoringRules.mockResolvedValue(
+                linterResult([])
+            )
+
+            await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: '{}', ruleIds: ['129'] },
+            })
+
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).toHaveBeenCalledWith('{}', ['129'])
+            expect(logger.warn).toHaveBeenCalledWith(
+                expect.stringContaining('deprecated ruleIds'),
+                { ruleIds: ['129'] }
+            )
+        })
+
+        it('merges ignoreRuleCodes and ruleIds without duplicates', async () => {
+            linter.validateSpecificationIgnoringRules.mockResolvedValue(
+                linterResult([])
+            )
+
+            await client.callTool({
+                name: 'validate_api_specification',
+                arguments: {
+                    spec: '{}',
+                    ignoreRuleCodes: ['129', '134'],
+                    ruleIds: ['134', '215'],
+                },
+            })
+
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).toHaveBeenCalledWith('{}', ['129', '134', '215'])
+        })
+
+        it('validates with all rules when the ignore lists are empty', async () => {
+            linter.validateSpecification.mockResolvedValue(linterResult([]))
+
+            await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: '{}', ignoreRuleCodes: [], ruleIds: [] },
+            })
+
+            expect(linter.validateSpecification).toHaveBeenCalledWith('{}')
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).not.toHaveBeenCalled()
+        })
+
+        it('advertises ignoreRuleCodes and marks ruleIds as deprecated', async () => {
+            const { tools } = await client.listTools()
+            const tool = tools.find(
+                (t) => t.name === 'validate_api_specification'
+            )
+            const properties = tool?.inputSchema.properties as Record<
+                string,
+                Record<string, unknown>
+            >
+
+            expect(properties.ignoreRuleCodes).toMatchObject({
+                type: 'array',
+                description: expect.stringContaining('Rule codes to ignore'),
+            })
+            expect(properties.ruleIds).toMatchObject({
+                deprecated: true,
+                description: 'Deprecated: use ignoreRuleCodes.',
+            })
+            expect(tool?.inputSchema.required).toEqual(['spec'])
         })
 
         it('returns a tool error when the linter fails', async () => {

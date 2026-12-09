@@ -10,7 +10,7 @@ import { ApiLinterMcpClient } from '.'
  * Behaviour of the fake API Linter server, changed per test.
  */
 interface FakeState {
-    lastValidateArgs?: { spec: string; ruleIds?: string[] }
+    lastValidateArgs?: { spec: string; ignoreRuleCodes?: string[] }
     failTools: boolean
     omitStructured: boolean
 }
@@ -53,7 +53,7 @@ function fakeServer(state: FakeState): McpServer {
         {
             inputSchema: z.object({
                 spec: z.string(),
-                ruleIds: z.array(z.string()).optional(),
+                ignoreRuleCodes: z.array(z.string()).optional(),
             }),
         },
         async (args) => {
@@ -245,15 +245,15 @@ describe('ApiLinterMcpClient', () => {
             })
         })
 
-        it('passes rule IDs to ignore', async () => {
+        it('sends rule codes to ignore as ignoreRuleCodes', async () => {
             await client.validateApiSpecification('{}', ['129'])
             expect(state.lastValidateArgs).toEqual({
                 spec: '{}',
-                ruleIds: ['129'],
+                ignoreRuleCodes: ['129'],
             })
         })
 
-        it('does not send an empty rule ID list', async () => {
+        it('does not send an empty ignore list', async () => {
             await client.validateApiSpecification('{}', [])
             expect(state.lastValidateArgs).toEqual({ spec: '{}' })
         })

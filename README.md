@@ -122,7 +122,7 @@ This will start the interactive client, allowing you to test various commands an
 The MCP server provides the following tools for API Linting:
 
 - `validate_api_specification`: Validates an API specification (OpenAPI/Swagger) against API Linter rules
-  - Parameters: `spec` (API specification content), `ruleIds` (optional list of rule IDs to use)
+  - Parameters: `spec` (API specification content), `ignoreRuleCodes` (optional rule codes to skip, the `code` values from `list_rules`, e.g. `"215"`). `ruleIds` is still accepted as a deprecated alias
   - Returns: Validation results with violations and formatting
   - **Retry Logic**: Retries validation requests in case of transient failures
   - **Circuit Breaker**: Stops validation requests if the API Linter service becomes unresponsive

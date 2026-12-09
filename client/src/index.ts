@@ -176,18 +176,20 @@ export class ApiLinterMcpClient {
     /**
      * Validates an API specification against the linting rules.
      * @param specContent OpenAPI/Swagger specification in JSON or YAML
-     * @param ruleIds Optional rule codes to ignore (the `code` values from `listRules()`, e.g. '215')
+     * @param ignoreRuleCodes Optional rule codes to ignore (the `code` values from `listRules()`, e.g. '215')
      * @throws Error if the server cannot validate the specification
      */
     async validateApiSpecification(
         specContent: string,
-        ruleIds?: string[]
+        ignoreRuleCodes?: string[]
     ): Promise<ApiLinterValidationResult> {
         const result = await this.callTool<ValidationOutput>(
             'validate_api_specification',
             {
                 spec: specContent,
-                ...(ruleIds && ruleIds.length > 0 ? { ruleIds } : {}),
+                ...(ignoreRuleCodes && ignoreRuleCodes.length > 0
+                    ? { ignoreRuleCodes }
+                    : {}),
             },
             'Error validating API specification'
         )
@@ -395,7 +397,7 @@ interface RuleCategoriesOutput {
 
 /** An API linting rule. */
 export interface ApiLinterRule {
-    /** Unique identifier of the rule (e.g. "215"); pass it in `ruleIds` to ignore the rule */
+    /** Unique identifier of the rule (e.g. "215"); pass it in `ignoreRuleCodes` to ignore the rule */
     code: string
     /** Human-readable title of the rule */
     title: string

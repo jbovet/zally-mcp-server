@@ -50,7 +50,7 @@ function printHelp(): void {
         '  validate-api <filename>    - Validate API specification from file'
     )
     console.log(
-        '  validate-api-rules <filename> <ruleId1,ruleId2,...> - Validate with specific rules'
+        '  validate-api-rules <filename> <code1,code2,...> - Validate ignoring the given rule codes'
     )
     console.log('  list-prompts               - List available prompts')
     console.log(
@@ -127,12 +127,15 @@ function commandLoop(): void {
                 case 'validate-api-rules':
                     if (args.length < 3) {
                         console.log(
-                            'Usage: validate-api-rules <filename> <ruleId1,ruleId2,...>'
+                            'Usage: validate-api-rules <filename> <code1,code2,...>'
                         )
                     } else {
                         const filename = args[1]
-                        const ruleIds = args[2].split(',')
-                        await validateApiWithRules(filename, ruleIds)
+                        const ignoreRuleCodes = args[2].split(',')
+                        await validateApiIgnoringRules(
+                            filename,
+                            ignoreRuleCodes
+                        )
                     }
                     break
 
@@ -390,9 +393,9 @@ async function validateApi(filename: string): Promise<void> {
     }
 }
 
-async function validateApiWithRules(
+async function validateApiIgnoringRules(
     filename: string,
-    ruleIds: string[]
+    ignoreRuleCodes: string[]
 ): Promise<void> {
     if (!client) {
         console.log('Not connected to server.')
@@ -407,11 +410,10 @@ async function validateApiWithRules(
         const fileContent = await fs.readFile(filePath, 'utf8')
         console.log(`File loaded (${fileContent.length} bytes)`)
 
-        // Call the validate_api_specification tool with the file content and rule IDs
-        console.log(`Validating with specific rules: ${ruleIds.join(', ')}`)
+        console.log(`Validating ignoring rules: ${ignoreRuleCodes.join(', ')}`)
         await callTool('validate_api_specification', {
             spec: fileContent,
-            ruleIds: ruleIds,
+            ignoreRuleCodes,
         })
     } catch (error) {
         console.log(`Error validating API specification: ${error}`)

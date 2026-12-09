@@ -163,7 +163,7 @@ constructor(
 - `getConnectionStatus(): boolean` - Checks if the client is connected
 - `getProtocolVersion(): string | undefined` - The negotiated MCP protocol revision
 - `onNotification(listener: (level: string, message: string) => void): () => void` - Registers a notification listener
-- `validateApiSpecification(specContent: string, ruleIds?: string[]): Promise<ApiLinterValidationResult>` - Validates an API specification against all active rules. `ruleIds` lists rules to ignore, using the `code` values from `listRules()` (e.g. `'215'`)
+- `validateApiSpecification(specContent: string, ignoreRuleCodes?: string[]): Promise<ApiLinterValidationResult>` - Validates an API specification against all active rules except the ones in `ignoreRuleCodes`, using the `code` values from `listRules()` (e.g. `'215'`)
 - `listRules(): Promise<ApiLinterRule[]>` - Lists all available API linting rules
 - `calculateQualityScore(specContent: string): Promise<ApiQualityScore>` - Calculates a 0-10 quality score
 - `getRuleCategories(): Promise<ApiRuleCategory[]>` - Lists rule categories with rule counts
@@ -226,7 +226,7 @@ interface ApiRuleCategory {
 
 ```typescript
 interface ApiLinterRule {
-    code: string // e.g. '215'; pass it in ruleIds to ignore the rule
+    code: string // e.g. '215'; pass it in ignoreRuleCodes to ignore the rule
     title: string
     type?: string
     url?: string
@@ -259,7 +259,8 @@ interface ApiDesignReviewResult {
 
 - Peer dependency: `@modelcontextprotocol/sdk` was replaced by `@modelcontextprotocol/client` (v2). Node.js 20+ is required.
 - Results are read from `structuredContent` instead of parsing the text output. `ApiLinterViolation.type` now always holds the violation's own severity, and `paths` and `ruleLink` were added.
-- `ApiLinterRule.wmRuleId` was replaced by `code`, the rule identifier Zally uses (and the value `ruleIds` expects).
+- `ApiLinterRule.wmRuleId` was replaced by `code`, the rule identifier Zally uses.
+- The second argument of `validateApiSpecification` is `ignoreRuleCodes`: rule codes to skip. It is sent to the server as `ignoreRuleCodes` (the tool still accepts the deprecated `ruleIds`).
 - Tool errors reported by the server now throw instead of returning an empty result.
 - `validationSuccess` is always set.
 - New methods: `calculateQualityScore`, `getRuleCategories`, `getProtocolVersion`.
