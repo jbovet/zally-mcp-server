@@ -1,33 +1,46 @@
 import {
     Client,
-    ClientOptions,
-} from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import {
-    LoggingMessageNotificationSchema,
-    CallToolResultSchema,
-} from '@modelcontextprotocol/sdk/types.js'
+    StreamableHTTPClientTransport,
+    type CallToolResult,
+    type StreamableHTTPClientTransportOptions,
+} from '@modelcontextprotocol/client'
+
+/** Options for {@link ApiLinterMcpClient}. */
+export interface ApiLinterMcpClientOptions {
+    /** Client name reported to the server. Default: `api-linter-mcp-client`. */
+    clientName?: string
+    /** Client version reported to the server. Default: `2.0.0`. */
+    clientVersion?: string
+    /** Request timeout in milliseconds for tool calls. Default: 60000. */
+    timeout?: number
+    /** Log connection details, server notifications and errors to the console. */
+    debug?: boolean
+    /**
+     * Custom `fetch` used for every HTTP request (for example to add headers,
+     * a proxy, or to call an in-process handler in tests).
+     */
+    fetch?: StreamableHTTPClientTransportOptions['fetch']
+}
 
 /**
- * Client class for interacting with the API Linter service via MCP
+ * Client for the API Linter MCP server.
  *
- * This client provides methods for:
- * - Validating API specifications against linting rules
- * - Listing available linting rules
- * - Getting API design reviews using LLM-powered prompts
+ * Built on the MCP TypeScript SDK v2. It negotiates protocol revision
+ * 2026-07-28 with servers that support it and falls back to the 2025
+ * `initialize` handshake for older servers.
  *
  * @example
  * ```typescript
- * const client = new ApiLinterMcpClient('http://localhost:3000/mcp');
- * await client.connect();
+ * const client = new ApiLinterMcpClient('http://localhost:3000/mcp')
+ * await client.connect()
  *
- * // Validate an API specification
- * const result = await client.validateApiSpecification(apiSpecContent);
- * console.log(result.violations.length, 'violations found');
+ * const result = await client.validateApiSpecification(apiSpecContent)
+ * console.log(result.violationCount, 'violations found')
  *
- * // Get API design review
- * const review = await client.getApiDesignReview(apiSpecContent, 'security,naming');
- * console.log(review);
+ * const score = await client.calculateQualityScore(apiSpecContent)
+ * console.log(`${score.value}/10 (${score.rating})`)
+ *
+ * await client.disconnect()
  * ```
  */
 export class ApiLinterMcpClient {
@@ -40,67 +53,47 @@ export class ApiLinterMcpClient {
     ) => void)[] = []
 
     /**
-     * Creates a new API Linter MCP client
-     * @param serverUrl URL to the API Linter MCP endpoint - defaults to http://localhost:3000/mcp
+     * Creates a new API Linter MCP client.
+     * @param serverUrl URL of the API Linter MCP endpoint
      * @param options Additional client options
      */
     constructor(
         private serverUrl: string = 'http://localhost:3000/mcp',
-        private options: {
-            clientName?: string
-            clientVersion?: string
-            timeout?: number
-            debug?: boolean
-        } = {}
+        private options: ApiLinterMcpClientOptions = {}
     ) {
-        const clientOptions: ClientOptions = {
-            capabilities: {
-                logging: {},
-            },
-        }
-
         this.client = new Client(
             {
                 name: options.clientName || 'api-linter-mcp-client',
-                version: options.clientVersion || '1.0.0',
+                version: options.clientVersion || '2.0.0',
             },
-            clientOptions
-        )
-
-        // Create transport
-        this.transport = new StreamableHTTPClientTransport(
-            new URL(this.serverUrl),
             {
-                requestInit: {
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
-                },
+                // Probe server/discover (2026-07-28); fall back to initialize (2025).
+                versionNegotiation: { mode: 'auto' },
             }
         )
 
-        // Set up error handler
+        this.transport = new StreamableHTTPClientTransport(
+            new URL(this.serverUrl),
+            options.fetch ? { fetch: options.fetch } : undefined
+        )
+
         this.client.onerror = (error) => {
             if (this.options.debug) {
                 console.error('[API Linter MCP Client Error]:', error)
             }
         }
 
-        // Set up logging notification handler
         this.client.setNotificationHandler(
-            LoggingMessageNotificationSchema,
+            'notifications/message',
             (notification) => {
                 const { level, data } = notification.params
+                const message =
+                    typeof data === 'string' ? data : JSON.stringify(data)
 
-                // Notify all listeners
                 for (const listener of this.notificationListeners) {
-                    listener(
-                        level,
-                        typeof data === 'string' ? data : JSON.stringify(data)
-                    )
+                    listener(level, message)
                 }
 
-                // Log if debug is enabled
                 if (this.options.debug) {
                     console.log(`[API Linter MCP ${level}]:`, data)
                 }
@@ -109,9 +102,8 @@ export class ApiLinterMcpClient {
     }
 
     /**
-     * Connects to the API Linter MCP server
-     * @returns Promise that resolves when connection is established
-     * @throws Error if connection fails
+     * Connects to the API Linter MCP server.
+     * @throws Error if the connection fails
      */
     async connect(): Promise<void> {
         try {
@@ -120,31 +112,30 @@ export class ApiLinterMcpClient {
 
             if (this.options.debug) {
                 console.log(
-                    '[API Linter MCP Client]: Connected to server at',
-                    this.serverUrl
+                    '[API Linter MCP Client]: Connected to',
+                    this.serverUrl,
+                    'using protocol',
+                    this.client.getNegotiatedProtocolVersion()
                 )
-
-                // Log server capabilities if in debug mode
-                const capabilities = this.client.getServerCapabilities()
                 console.log(
                     '[API Linter MCP Client]: Server capabilities:',
-                    capabilities
+                    this.client.getServerCapabilities()
                 )
             }
         } catch (error) {
             this.isConnected = false
             throw new Error(
-                `Failed to connect to API Linter MCP server: ${error}`
+                `Failed to connect to API Linter MCP server: ${errorMessage(error)}`
             )
         }
     }
 
     /**
-     * Disconnects from the API Linter MCP server
+     * Disconnects from the API Linter MCP server.
      */
     async disconnect(): Promise<void> {
         if (this.isConnected) {
-            await this.transport.close()
+            await this.client.close()
             this.isConnected = false
 
             if (this.options.debug) {
@@ -154,16 +145,13 @@ export class ApiLinterMcpClient {
     }
 
     /**
-     * Registers a listener for notifications from the server
-     * @param listener Function to call when a notification is received
-     * @returns Function to remove the listener
+     * Registers a listener for log notifications from the server.
+     * @returns Function that removes the listener
      */
     onNotification(
         listener: (level: string, message: string) => void
     ): () => void {
         this.notificationListeners.push(listener)
-
-        // Return a function to remove this listener
         return () => {
             const index = this.notificationListeners.indexOf(listener)
             if (index !== -1) {
@@ -172,83 +160,104 @@ export class ApiLinterMcpClient {
         }
     }
 
-    /**
-     * Checks if the client is connected to the server
-     * @returns True if connected, false otherwise
-     */
+    /** Whether the client is connected. */
     getConnectionStatus(): boolean {
         return this.isConnected
     }
 
     /**
-     * Validates an API specification against linting rules
-     * @param specContent API specification content (OpenAPI/Swagger) in JSON or YAML format
-     * @param ruleIds Optional array of specific rule IDs to validate against
-     * @returns Validation results with any violations found
-     * @throws Error if validation fails
+     * The protocol revision negotiated with the server (for example
+     * `2026-07-28`), or `undefined` before connecting.
+     */
+    getProtocolVersion(): string | undefined {
+        return this.client.getNegotiatedProtocolVersion()
+    }
+
+    /**
+     * Validates an API specification against the linting rules.
+     * @param specContent OpenAPI/Swagger specification in JSON or YAML
+     * @param ruleIds Optional rule codes to ignore (the `code` values from `listRules()`, e.g. '215')
+     * @throws Error if the server cannot validate the specification
      */
     async validateApiSpecification(
         specContent: string,
         ruleIds?: string[]
     ): Promise<ApiLinterValidationResult> {
-        this.ensureConnected()
+        const result = await this.callTool<ValidationOutput>(
+            'validate_api_specification',
+            {
+                spec: specContent,
+                ...(ruleIds && ruleIds.length > 0 ? { ruleIds } : {}),
+            },
+            'Error validating API specification'
+        )
 
-        try {
-            const params = {
-                name: 'validate_api_specification',
-                arguments: {
-                    spec: specContent,
-                    ...(ruleIds && ruleIds.length > 0 ? { ruleIds } : {}),
-                },
-            }
-
-            const result = await this.client.callTool(
-                params,
-                CallToolResultSchema,
-                { timeout: this.options.timeout || 60000 }
-            )
-
-            // Parse the result text to extract validation data
-            // The validation result is in the content array as text
-            return this.parseValidationResult(result)
-        } catch (error) {
-            throw new Error(`Error validating API specification: ${error}`)
+        const { data } = result
+        return {
+            message: result.text[0] ?? 'API Specification validation completed',
+            violationCount: data.violationsCount,
+            validationSuccess: data.violationsCount === 0,
+            violations: data.violations.map((violation, i) => ({
+                index: i + 1,
+                title: violation.title,
+                description: violation.description ?? '',
+                type: violation.violationType ?? 'UNKNOWN',
+                path: violation.paths?.join(', ') ?? '',
+                paths: violation.paths ?? [],
+                ruleLink: violation.ruleLink,
+                startLine: violation.startLine,
+                endLine: violation.endLine,
+            })),
+            rawContent: result.text.join('\n'),
         }
     }
 
     /**
-     * Lists all available API linting rules
-     * @returns Array of rule information
-     * @throws Error if request fails
+     * Lists all API linting rules.
+     * @throws Error if the request fails
      */
     async listRules(): Promise<ApiLinterRule[]> {
-        this.ensureConnected()
-
-        try {
-            const params = {
-                name: 'list_rules',
-                arguments: {},
-            }
-
-            const result = await this.client.callTool(
-                params,
-                CallToolResultSchema
-            )
-
-            // Rules are returned in the result
-            // The data object might include the rules directly
-            return this.parseRulesList(result)
-        } catch (error) {
-            throw new Error(`Error listing API linting rules: ${error}`)
-        }
+        const { data } = await this.callTool<ListRulesOutput>(
+            'list_rules',
+            {},
+            'Error listing API linting rules'
+        )
+        return data.rules
     }
 
     /**
-     * Gets an AI-powered design review for an API specification
-     * @param specContent API specification content (OpenAPI/Swagger) in JSON or YAML format
-     * @param focusAreas Optional comma-separated list of areas to focus on (e.g., "security,naming,consistency")
-     * @returns The design review prompt response that can be used with an LLM
-     * @throws Error if request fails
+     * Calculates a 0-10 quality score for an API specification based on
+     * the severity of its violations.
+     * @throws Error if the request fails
+     */
+    async calculateQualityScore(specContent: string): Promise<ApiQualityScore> {
+        const { data } = await this.callTool<ApiQualityScore>(
+            'calculate_api_quality_score',
+            { spec: specContent },
+            'Error calculating API quality score'
+        )
+        return data
+    }
+
+    /**
+     * Lists the rule categories (MUST, SHOULD, ...) with their rule counts.
+     * @throws Error if the request fails
+     */
+    async getRuleCategories(): Promise<ApiRuleCategory[]> {
+        const { data } = await this.callTool<RuleCategoriesOutput>(
+            'get_rule_categories',
+            {},
+            'Error getting rule categories'
+        )
+        return data.categories
+    }
+
+    /**
+     * Builds the `api_design_review` prompt for an API specification. The
+     * returned messages are meant to be sent to an LLM.
+     * @param specContent OpenAPI/Swagger specification in JSON or YAML
+     * @param focusAreas Optional comma-separated focus areas, e.g. "security,naming"
+     * @throws Error if the request fails
      */
     async getApiDesignReview(
         specContent: string,
@@ -257,15 +266,13 @@ export class ApiLinterMcpClient {
         this.ensureConnected()
 
         try {
-            const params = {
+            const result = await this.client.getPrompt({
                 name: 'api_design_review',
                 arguments: {
                     specification: specContent,
                     ...(focusAreas ? { focusAreas } : {}),
                 },
-            }
-
-            const result = await this.client.getPrompt(params)
+            })
 
             return {
                 messages: result.messages.map((msg) => ({
@@ -277,39 +284,71 @@ export class ApiLinterMcpClient {
                 })),
             }
         } catch (error) {
-            throw new Error(`Error getting API design review: ${error}`)
+            throw new Error(
+                `Error getting API design review: ${errorMessage(error)}`
+            )
         }
     }
 
     /**
-     * Terminates the current session with the server
-     * This is useful for explicitly cleaning up resources on the server
+     * Ends the HTTP session, if the server keeps one. The API Linter server
+     * is stateless, so this is a no-op against it; kept for servers that
+     * use 2025-era sessions.
      */
     async terminateSession(): Promise<void> {
-        if (this.isConnected) {
-            try {
-                await this.transport.terminateSession()
+        if (!this.isConnected || !this.transport.sessionId) return
 
-                if (this.options.debug) {
-                    console.log('[API Linter MCP Client]: Session terminated')
-                }
-            } catch (error) {
-                // Some servers don't support session termination, which is fine
-                if (this.options.debug) {
-                    console.log(
-                        '[API Linter MCP Client]: Session termination not supported or failed:',
-                        error
-                    )
-                }
+        try {
+            await this.transport.terminateSession()
+            if (this.options.debug) {
+                console.log('[API Linter MCP Client]: Session terminated')
+            }
+        } catch (error) {
+            if (this.options.debug) {
+                console.log(
+                    '[API Linter MCP Client]: Session termination not supported or failed:',
+                    error
+                )
             }
         }
     }
 
     /**
-     * Checks if the client is connected and throws an error if not
-     * @private
-     * @throws Error if client is not connected
+     * Calls a tool and returns its `structuredContent` plus its text blocks.
+     * Tool execution errors (`isError: true`) and missing structured content
+     * are turned into exceptions.
      */
+    private async callTool<T>(
+        name: string,
+        args: Record<string, unknown>,
+        errorPrefix: string
+    ): Promise<{ data: T; text: string[] }> {
+        this.ensureConnected()
+
+        let result: CallToolResult
+        try {
+            result = await this.client.callTool(
+                { name, arguments: args },
+                { timeout: this.options.timeout ?? 60000 }
+            )
+        } catch (error) {
+            throw new Error(`${errorPrefix}: ${errorMessage(error)}`)
+        }
+
+        const text = result.content.flatMap((item) =>
+            item.type === 'text' ? [item.text] : []
+        )
+        if (result.isError) {
+            throw new Error(`${errorPrefix}: ${text.join('\n')}`)
+        }
+        if (result.structuredContent === undefined) {
+            throw new Error(
+                `${errorPrefix}: the server returned no structured content (it may be older than the 2.x client expects)`
+            )
+        }
+        return { data: result.structuredContent as T, text }
+    }
+
     private ensureConnected(): void {
         if (!this.isConnected) {
             throw new Error(
@@ -317,263 +356,119 @@ export class ApiLinterMcpClient {
             )
         }
     }
-
-    /**
-     * Parses the validation result from the tool response
-     * @private
-     * @param result The raw tool result from the MCP server
-     * @returns Structured validation result
-     */
-    private parseValidationResult(result: any): ApiLinterValidationResult {
-        // Example of parsing the text content into a structured format
-        // The format depends on how the server formats its response
-
-        try {
-            // First, we find the text content from the result
-            const textContent = result.content
-                .filter((item: any) => item.type === 'text')
-                .map((item: any) => item.text)
-                .join('\n')
-
-            // Parse violations from the text
-            const validationResult: ApiLinterValidationResult = {
-                message: '',
-                violations: [],
-                violationCount: 0,
-                rawContent: textContent,
-            }
-
-            // Check if no violations were found (success case)
-            if (
-                textContent.includes('✅') ||
-                textContent.includes('No issues found')
-            ) {
-                validationResult.message = 'API Specification is valid!'
-                validationResult.validationSuccess = true
-                return validationResult
-            }
-
-            // Parse violation count
-            const countMatch = textContent.match(/Found (\d+) issues?/)
-            if (countMatch) {
-                validationResult.violationCount = parseInt(countMatch[1], 10)
-            }
-
-            // Parse message
-            const firstLine = textContent.split('\n')[0]
-            validationResult.message =
-                firstLine || 'API Specification validation completed'
-
-            // Extract violations from the text
-            const violations: ApiLinterViolation[] = []
-
-            // Match patterns like "1. [Rule Title] Description at path"
-            const violationRegex =
-                /\s+(\d+)\.\s+\[([^\]]+)\]\s+(.+?)(?:\s+at\s+(.+))?$/gm
-            let match
-
-            while ((match = violationRegex.exec(textContent)) !== null) {
-                violations.push({
-                    index: parseInt(match[1], 10),
-                    title: match[2],
-                    description: match[3],
-                    path: match[4] || '',
-                    type: this.determineViolationType(textContent, match[1]),
-                })
-            }
-
-            validationResult.violations = violations
-            validationResult.validationSuccess = violations.length === 0
-
-            return validationResult
-        } catch (error) {
-            // If parsing fails, return a basic result with the raw content
-            return {
-                message: 'Failed to parse validation result',
-                violations: [],
-                violationCount: 0,
-                rawContent: JSON.stringify(result.content),
-            }
-        }
-    }
-
-    /**
-     * Determines the violation type from the validation text
-     * @private
-     * @param text The full validation text
-     * @param index The violation index to look for
-     * @returns The violation type (MUST, SHOULD, MAY, HINT)
-     */
-    private determineViolationType(text: string, index: string): string {
-        // Look for sections like "🔴 5 MUST violations" and check if our index is in that range
-        if (text.includes(`🔴`) && text.includes('MUST violation')) {
-            return 'MUST'
-        } else if (text.includes(`🟠`) && text.includes('SHOULD violation')) {
-            return 'SHOULD'
-        } else if (text.includes(`🟡`) && text.includes('MAY violation')) {
-            return 'MAY'
-        } else if (text.includes(`🔵`) && text.includes('HINT')) {
-            return 'HINT'
-        }
-        return 'UNKNOWN'
-    }
-
-    /**
-     * Parses the rules list from the tool response
-     * @private
-     * @param result The raw tool result from the MCP server
-     * @returns Array of rule information
-     */
-    private parseRulesList(result: any): ApiLinterRule[] {
-        try {
-            // If the result has a rules property, use it directly
-            if (result.rules && Array.isArray(result.rules)) {
-                return result.rules
-            }
-
-            // Otherwise, parse from the text content
-            const textContent = result.content
-                .filter((item: any) => item.type === 'text')
-                .map((item: any) => item.text)
-                .join('\n')
-
-            const rules: ApiLinterRule[] = []
-
-            // Parse each rule from lines like "Rule: Title (ID: wmRuleId) - url"
-            const ruleRegex = /Rule: ([^(]+) \(ID: ([^)]+)\) - (.+)$/gm
-            let match
-
-            while ((match = ruleRegex.exec(textContent)) !== null) {
-                rules.push({
-                    title: match[1].trim(),
-                    wmRuleId: match[2].trim(),
-                    url: match[3].trim(),
-                })
-            }
-
-            return rules
-        } catch (error) {
-            return []
-        }
-    }
 }
 
-/**
- * Represents an API linting rule
- */
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error)
+}
+
+// ---------------------------------------------------------------------------
+// Server output shapes (the tools' `structuredContent`)
+// ---------------------------------------------------------------------------
+
+interface ValidationOutput {
+    violationsCount: number
+    violations: Array<{
+        title: string
+        description?: string
+        violationType?: string
+        ruleLink?: string
+        paths?: string[]
+        startLine?: number
+        endLine?: number
+    }>
+}
+
+interface ListRulesOutput {
+    count: number
+    rules: ApiLinterRule[]
+}
+
+interface RuleCategoriesOutput {
+    count: number
+    categories: ApiRuleCategory[]
+}
+
+// ---------------------------------------------------------------------------
+// Public types
+// ---------------------------------------------------------------------------
+
+/** An API linting rule. */
 export interface ApiLinterRule {
-    /**
-     * Human-readable title of the rule
-     */
+    /** Unique identifier of the rule (e.g. "215"); pass it in `ruleIds` to ignore the rule */
+    code: string
+    /** Human-readable title of the rule */
     title: string
-
-    /**
-     * Unique identifier for the rule
-     */
-    wmRuleId: string
-
-    /**
-     * Type of the rule (MUST, SHOULD, MAY, HINT)
-     */
+    /** Type of the rule (MUST, SHOULD, MAY, HINT) */
     type?: string
-
-    /**
-     * URL to documentation for the rule
-     */
+    /** URL to documentation for the rule */
     url?: string
-
-    /**
-     * Whether the rule is currently active
-     */
+    /** Whether the rule is currently active */
     isActive?: boolean
 }
 
-/**
- * Represents a validation result from the API Linter
- */
+/** The result of validating an API specification. */
 export interface ApiLinterValidationResult {
-    /**
-     * Summary message about the validation result
-     */
+    /** Summary message from the server */
     message: string
-
-    /**
-     * List of violations found in the specification
-     */
+    /** Violations found in the specification */
     violations: ApiLinterViolation[]
-
-    /**
-     * Total number of violations found
-     */
+    /** Total number of violations */
     violationCount: number
-
-    /**
-     * Whether validation was successful (no violations)
-     */
-    validationSuccess?: boolean
-
-    /**
-     * Raw content from the validation response
-     */
+    /** Whether the specification has no violations */
+    validationSuccess: boolean
+    /** Human-readable report from the server */
     rawContent?: string
 }
 
-/**
- * Represents a specific rule violation in an API specification
- */
+/** A rule violation in an API specification. */
 export interface ApiLinterViolation {
-    /**
-     * Index of the violation in the list
-     */
+    /** 1-based position of the violation in the list */
     index: number
-
-    /**
-     * Title of the violated rule
-     */
+    /** Title of the violated rule */
     title: string
-
-    /**
-     * Description of the violation
-     */
+    /** Description of the violation */
     description: string
-
-    /**
-     * JSON path or location where the violation occurred
-     */
+    /** Locations where the violation occurred, comma-separated */
     path: string
-
-    /**
-     * Type of violation (MUST, SHOULD, MAY, HINT)
-     */
+    /** Locations where the violation occurred */
+    paths: string[]
+    /** Type of violation (MUST, SHOULD, MAY, HINT) */
     type: string
-
-    /**
-     * Line numbers in the source file (if available)
-     */
+    /** Link to the violated rule's documentation */
+    ruleLink?: string
+    /** Start line in the source file (if available) */
     startLine?: number
-
-    /**
-     * Line numbers in the source file (if available)
-     */
+    /** End line in the source file (if available) */
     endLine?: number
 }
 
-/**
- * Represents the result of an API design review
- */
-export interface ApiDesignReviewResult {
-    /**
-     * Messages to be used with an LLM to get the design review
-     */
-    messages: Array<{
-        /**
-         * Role of the message (user, assistant)
-         */
-        role: string
+/** Quality score of an API specification. */
+export interface ApiQualityScore {
+    /** 2 (more than 10 MUST), 5 (1-10 MUST), 7 (no MUST, others), 10 (none) */
+    value: number
+    rating: 'Critical' | 'Poor' | 'Good' | 'Perfect'
+    /** Violations per severity */
+    breakdown: { must: number; should: number; may: number; hint: number }
+    totalViolations: number
+    /** True when there are no violations of any kind */
+    goalAchieved: boolean
+}
 
-        /**
-         * Content of the message
-         */
+/** A rule category with its rule count. */
+export interface ApiRuleCategory {
+    name: string
+    description: string
+    ruleCount: number
+}
+
+/** The result of an API design review prompt. */
+export interface ApiDesignReviewResult {
+    /** Messages to send to an LLM to get the design review */
+    messages: Array<{
+        /** Role of the message (user, assistant) */
+        role: string
+        /** Content of the message */
         content: string
     }>
 }

@@ -1,428 +1,331 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import {
+    createMcpHandler,
+    McpHttpHandler,
+    McpServer,
+} from '@modelcontextprotocol/server'
+import { z } from 'zod'
 import { ApiLinterMcpClient } from '.'
 
-// Mock the MCP SDK
-jest.mock('@modelcontextprotocol/sdk/client/index.js')
-jest.mock('@modelcontextprotocol/sdk/client/streamableHttp.js')
+/**
+ * Behaviour of the fake API Linter server, changed per test.
+ */
+interface FakeState {
+    lastValidateArgs?: { spec: string; ruleIds?: string[] }
+    failTools: boolean
+    omitStructured: boolean
+}
+
+const VIOLATIONS = [
+    {
+        title: 'Use kebab-case',
+        description: 'Path segments must be kebab-case',
+        violationType: 'MUST',
+        ruleLink: 'https://rules/129',
+        paths: ['/petOwners', '/petOwners/{id}'],
+        startLine: 4,
+        endLine: 9,
+    },
+    { title: 'Prefer plurals', violationType: 'SHOULD' },
+]
+
+/**
+ * An in-process MCP server with the same tool contract (names, inputs,
+ * structured outputs) as the API Linter MCP server.
+ */
+function fakeServer(state: FakeState): McpServer {
+    const server = new McpServer({ name: 'fake-linter', version: '1.0.0' })
+
+    const result = (text: string, structured: Record<string, unknown>) =>
+        state.failTools
+            ? {
+                  content: [{ type: 'text' as const, text: 'linter is down' }],
+                  isError: true,
+              }
+            : {
+                  content: [{ type: 'text' as const, text }],
+                  ...(state.omitStructured
+                      ? {}
+                      : { structuredContent: structured }),
+              }
+
+    server.registerTool(
+        'validate_api_specification',
+        {
+            inputSchema: z.object({
+                spec: z.string(),
+                ruleIds: z.array(z.string()).optional(),
+            }),
+        },
+        async (args) => {
+            state.lastValidateArgs = args
+            return result('Validation completed. Found 2 issues.', {
+                violationsCount: VIOLATIONS.length,
+                violations: VIOLATIONS,
+            })
+        }
+    )
+
+    server.registerTool('list_rules', {}, async () =>
+        result('Found 1 rules.', {
+            count: 1,
+            rules: [
+                {
+                    code: '129',
+                    title: 'Use kebab-case',
+                    type: 'MUST',
+                    url: 'https://rules/129',
+                    isActive: true,
+                },
+            ],
+        })
+    )
+
+    server.registerTool(
+        'calculate_api_quality_score',
+        { inputSchema: z.object({ spec: z.string() }) },
+        async () =>
+            result('# API Quality Score 5/10 (Poor)', {
+                value: 5,
+                rating: 'Poor',
+                breakdown: { must: 1, should: 1, may: 0, hint: 0 },
+                totalViolations: 2,
+                goalAchieved: false,
+            })
+    )
+
+    server.registerTool('get_rule_categories', {}, async () =>
+        result('Category: MUST (1 rules)', {
+            count: 1,
+            categories: [
+                { name: 'MUST', description: 'Use kebab-case', ruleCount: 1 },
+            ],
+        })
+    )
+
+    server.registerPrompt(
+        'api_design_review',
+        {
+            argsSchema: z.object({
+                specification: z.string(),
+                focusAreas: z.string().optional(),
+            }),
+        },
+        async ({ specification, focusAreas }) => ({
+            messages: [
+                {
+                    role: 'user',
+                    content: {
+                        type: 'text',
+                        text: `Review: ${specification} [${focusAreas ?? 'all'}]`,
+                    },
+                },
+            ],
+        })
+    )
+
+    return server
+}
 
 describe('ApiLinterMcpClient', () => {
+    let state: FakeState
+    let handler: McpHttpHandler
     let client: ApiLinterMcpClient
-    let mockMcpClient: jest.Mocked<Client>
-    let mockTransport: jest.Mocked<StreamableHTTPClientTransport>
+
+    const newClient = (
+        fetchImpl: typeof fetch = (input, init) =>
+            handler.fetch(new Request(input, init))
+    ) => new ApiLinterMcpClient('http://linter.test/mcp', { fetch: fetchImpl })
 
     beforeEach(() => {
-        // Reset all mocks
-        jest.clearAllMocks()
-
-        // Set up mock implementations
-        mockMcpClient = {
-            connect: jest.fn().mockResolvedValue(undefined),
-            close: jest.fn().mockResolvedValue(undefined),
-            callTool: jest.fn(),
-            getPrompt: jest.fn(),
-            setNotificationHandler: jest.fn(),
-            onerror: jest.fn(),
-            getServerCapabilities: jest.fn().mockReturnValue({}),
-        } as unknown as jest.Mocked<Client>
-
-        mockTransport = {
-            close: jest.fn().mockResolvedValue(undefined),
-            terminateSession: jest.fn().mockResolvedValue(undefined),
-        } as unknown as jest.Mocked<StreamableHTTPClientTransport>
-
-        // Mock constructor implementations
-        ;(Client as jest.Mock).mockImplementation(() => mockMcpClient)
-        ;(StreamableHTTPClientTransport as jest.Mock).mockImplementation(
-            () => mockTransport
-        )
-
-        // Create the client instance
-        client = new ApiLinterMcpClient('http://test-server/mcp', {
-            debug: false,
-        })
+        state = { failTools: false, omitStructured: false }
+        handler = createMcpHandler(() => fakeServer(state))
+        client = newClient()
     })
 
-    describe('constructor', () => {
-        it('should create a new client with default options', () => {
-            const defaultClient = new ApiLinterMcpClient()
-
-            // Verify client initialization
-            expect(Client).toHaveBeenCalledWith(
-                {
-                    name: 'api-linter-mcp-client',
-                    version: '1.0.0',
-                },
-                expect.any(Object)
-            )
-
-            // Verify transport initialization with default URL
-            expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    href: expect.stringContaining('localhost:3000/mcp'),
-                }),
-                expect.any(Object)
-            )
-        })
-
-        it('should create a new client with custom options', () => {
-            const customClient = new ApiLinterMcpClient(
-                'https://custom-server/mcp',
-                {
-                    clientName: 'custom-client',
-                    clientVersion: '2.0.0',
-                    timeout: 60000,
-                    debug: true,
-                }
-            )
-
-            // Verify client initialization with custom options
-            expect(Client).toHaveBeenCalledWith(
-                {
-                    name: 'custom-client',
-                    version: '2.0.0',
-                },
-                expect.any(Object)
-            )
-
-            // Verify transport initialization with custom URL
-            expect(StreamableHTTPClientTransport).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    href: expect.stringContaining('custom-server/mcp'),
-                }),
-                expect.any(Object)
-            )
-        })
-
-        it('should set up notification handler on construction', () => {
-            expect(mockMcpClient.setNotificationHandler).toHaveBeenCalled()
-        })
+    afterEach(async () => {
+        await client.disconnect()
+        await handler.close()
     })
 
-    describe('connect', () => {
-        it('should connect to the server successfully', async () => {
+    describe('connection', () => {
+        it('connects using protocol revision 2026-07-28', async () => {
+            expect(client.getConnectionStatus()).toBe(false)
+            expect(client.getProtocolVersion()).toBeUndefined()
+
             await client.connect()
 
-            expect(mockMcpClient.connect).toHaveBeenCalledWith(mockTransport)
+            expect(client.getConnectionStatus()).toBe(true)
+            expect(client.getProtocolVersion()).toBe('2026-07-28')
+        })
+
+        it('reports connection failures', async () => {
+            const failing = newClient(async () => {
+                throw new Error('ECONNREFUSED')
+            })
+            await expect(failing.connect()).rejects.toThrow(
+                /Failed to connect to API Linter MCP server/
+            )
+            expect(failing.getConnectionStatus()).toBe(false)
+        })
+
+        it('disconnects', async () => {
+            await client.connect()
+            await client.disconnect()
+            expect(client.getConnectionStatus()).toBe(false)
+        })
+
+        it('treats terminateSession as a no-op against a stateless server', async () => {
+            await client.connect()
+            await expect(client.terminateSession()).resolves.toBeUndefined()
             expect(client.getConnectionStatus()).toBe(true)
         })
 
-        it('should handle connection failures', async () => {
-            const connectionError = new Error('Connection failed')
-            mockMcpClient.connect.mockRejectedValueOnce(connectionError)
-
-            await expect(client.connect()).rejects.toThrow(
-                'Failed to connect to API Linter MCP server'
-            )
-            expect(client.getConnectionStatus()).toBe(false)
-        })
-    })
-
-    describe('disconnect', () => {
-        it('should disconnect from the server', async () => {
-            // First connect
-            await client.connect()
-
-            // Then disconnect
-            await client.disconnect()
-
-            expect(mockTransport.close).toHaveBeenCalled()
-            expect(client.getConnectionStatus()).toBe(false)
-        })
-
-        it('should not attempt to disconnect if not connected', async () => {
-            // Don't connect first
-
-            // Try to disconnect
-            await client.disconnect()
-
-            // Should not attempt to close transport
-            expect(mockTransport.close).not.toHaveBeenCalled()
-        })
-    })
-
-    describe('terminateSession', () => {
-        it('should terminate the session when connected', async () => {
-            // First connect
-            await client.connect()
-
-            // Then terminate session
-            await client.terminateSession()
-
-            expect(mockTransport.terminateSession).toHaveBeenCalled()
-        })
-
-        it('should not attempt to terminate session if not connected', async () => {
-            // Don't connect first
-
-            // Try to terminate session
-            await client.terminateSession()
-
-            // Should not attempt to terminate session
-            expect(mockTransport.terminateSession).not.toHaveBeenCalled()
-        })
-
-        it('should handle session termination errors', async () => {
-            // First connect
-            await client.connect()
-
-            // Mock termination error
-            const terminationError = new Error('Termination not supported')
-            mockTransport.terminateSession.mockRejectedValueOnce(
-                terminationError
-            )
-
-            // Should not throw error even if termination fails
-            await expect(client.terminateSession()).resolves.not.toThrow()
-        })
-    })
-
-    describe('validateApiSpecification', () => {
-        const mockSpecContent = 'openapi: 3.0.0'
-        const mockValidationResult = {
-            content: [
-                {
-                    type: 'text',
-                    text: '❌ Found 2 issues in API specification:\n\n🔴 1 MUST violation\n  1. [Rule 1] First violation at /path1\n\n🟠 1 SHOULD violation\n  2. [Rule 2] Second violation at /path2\n\nValidation timestamp: 2025-04-29T10:00:00.000Z',
-                },
+        it.each([
+            [
+                'validateApiSpecification',
+                (c: ApiLinterMcpClient) => c.validateApiSpecification('{}'),
             ],
-        }
+            ['listRules', (c: ApiLinterMcpClient) => c.listRules()],
+            [
+                'calculateQualityScore',
+                (c: ApiLinterMcpClient) => c.calculateQualityScore('{}'),
+            ],
+            [
+                'getRuleCategories',
+                (c: ApiLinterMcpClient) => c.getRuleCategories(),
+            ],
+            [
+                'getApiDesignReview',
+                (c: ApiLinterMcpClient) => c.getApiDesignReview('{}'),
+            ],
+        ])('%s requires a connection', async (_, call) => {
+            await expect(call(client)).rejects.toThrow(/not connected/)
+        })
+    })
 
-        beforeEach(() => {
-            // Mock successful connection
-            client.connect = jest.fn().mockResolvedValue(undefined)
-            ;(client as any).isConnected = true
-
-            // Mock successful validation
-            mockMcpClient.callTool.mockResolvedValue(mockValidationResult)
+    describe('with a connected client', () => {
+        beforeEach(async () => {
+            await client.connect()
         })
 
-        it('should validate API specification successfully', async () => {
+        it('validates a specification from structured content', async () => {
             const result =
-                await client.validateApiSpecification(mockSpecContent)
+                await client.validateApiSpecification('openapi: 3.0.0')
 
-            expect(mockMcpClient.callTool).toHaveBeenCalledWith(
-                {
-                    name: 'validate_api_specification',
-                    arguments: {
-                        spec: mockSpecContent,
-                    },
-                },
-                expect.any(Object),
-                expect.objectContaining({ timeout: expect.any(Number) })
-            )
-
-            // Verify result structure
-            expect(result).toMatchObject({
-                message: expect.any(String),
-                violations: expect.any(Array),
+            expect(state.lastValidateArgs).toEqual({ spec: 'openapi: 3.0.0' })
+            expect(result).toEqual({
+                message: 'Validation completed. Found 2 issues.',
                 violationCount: 2,
                 validationSuccess: false,
-            })
-
-            // Verify violations were parsed
-            expect(result.violations).toHaveLength(2)
-            expect(result.violations[0]).toMatchObject({
-                index: 1,
-                title: 'Rule 1',
-                description: 'First violation',
-                path: '/path1',
-                type: 'MUST',
-            })
-        })
-
-        it('should include rule IDs when specified', async () => {
-            const ruleIds = ['rule1', 'rule2']
-            await client.validateApiSpecification(mockSpecContent, ruleIds)
-
-            expect(mockMcpClient.callTool).toHaveBeenCalledWith(
-                {
-                    name: 'validate_api_specification',
-                    arguments: {
-                        spec: mockSpecContent,
-                        ruleIds,
+                rawContent: 'Validation completed. Found 2 issues.',
+                violations: [
+                    {
+                        index: 1,
+                        title: 'Use kebab-case',
+                        description: 'Path segments must be kebab-case',
+                        type: 'MUST',
+                        path: '/petOwners, /petOwners/{id}',
+                        paths: ['/petOwners', '/petOwners/{id}'],
+                        ruleLink: 'https://rules/129',
+                        startLine: 4,
+                        endLine: 9,
                     },
-                },
-                expect.any(Object),
-                expect.any(Object)
-            )
+                    {
+                        index: 2,
+                        title: 'Prefer plurals',
+                        description: '',
+                        type: 'SHOULD',
+                        path: '',
+                        paths: [],
+                        ruleLink: undefined,
+                        startLine: undefined,
+                        endLine: undefined,
+                    },
+                ],
+            })
         })
 
-        it('should throw error if not connected', async () => {
-            // Set client as disconnected
-            ;(client as any).isConnected = false
+        it('passes rule IDs to ignore', async () => {
+            await client.validateApiSpecification('{}', ['129'])
+            expect(state.lastValidateArgs).toEqual({
+                spec: '{}',
+                ruleIds: ['129'],
+            })
+        })
 
+        it('does not send an empty rule ID list', async () => {
+            await client.validateApiSpecification('{}', [])
+            expect(state.lastValidateArgs).toEqual({ spec: '{}' })
+        })
+
+        it('lists rules', async () => {
+            await expect(client.listRules()).resolves.toEqual([
+                {
+                    code: '129',
+                    title: 'Use kebab-case',
+                    type: 'MUST',
+                    url: 'https://rules/129',
+                    isActive: true,
+                },
+            ])
+        })
+
+        it('calculates the quality score', async () => {
+            await expect(client.calculateQualityScore('{}')).resolves.toEqual({
+                value: 5,
+                rating: 'Poor',
+                breakdown: { must: 1, should: 1, may: 0, hint: 0 },
+                totalViolations: 2,
+                goalAchieved: false,
+            })
+        })
+
+        it('gets rule categories', async () => {
+            await expect(client.getRuleCategories()).resolves.toEqual([
+                { name: 'MUST', description: 'Use kebab-case', ruleCount: 1 },
+            ])
+        })
+
+        it('gets the design review prompt', async () => {
             await expect(
-                client.validateApiSpecification(mockSpecContent)
-            ).rejects.toThrow('API Linter MCP Client is not connected')
-        })
-
-        it('should handle validation errors', async () => {
-            const validationError = new Error('Validation failed')
-            mockMcpClient.callTool.mockRejectedValueOnce(validationError)
-
-            await expect(
-                client.validateApiSpecification(mockSpecContent)
-            ).rejects.toThrow('Error validating API specification')
-        })
-
-        it('should handle successful validation with no issues', async () => {
-            const successResult = {
-                content: [
-                    {
-                        type: 'text',
-                        text: '✅ API Specification is valid! No issues found.',
-                    },
+                client.getApiDesignReview('SPEC', 'security')
+            ).resolves.toEqual({
+                messages: [
+                    { role: 'user', content: 'Review: SPEC [security]' },
                 ],
-            }
-
-            mockMcpClient.callTool.mockResolvedValueOnce(successResult)
-
-            const result =
-                await client.validateApiSpecification(mockSpecContent)
-
-            expect(result).toMatchObject({
-                message: 'API Specification is valid!',
-                violations: [],
-                violationCount: 0,
-                validationSuccess: true,
             })
         })
 
-        it('should handle unparseable validation results', async () => {
-            const strangeResult = {
-                content: [
-                    {
-                        type: 'text',
-                        text: 'Unexpected format that cannot be parsed',
-                    },
-                ],
-            }
-
-            mockMcpClient.callTool.mockResolvedValueOnce(strangeResult)
-
-            const result =
-                await client.validateApiSpecification(mockSpecContent)
-
-            // Should return a basic result with raw content
-            expect(result).toMatchObject({
-                message: 'Unexpected format that cannot be parsed',
-                violations: [],
-                violationCount: 0,
-                rawContent: expect.any(String),
-            })
-        })
-    })
-
-    describe('listRules', () => {
-        const mockRulesResult = {
-            content: [
-                {
-                    type: 'text',
-                    text: 'Rule: Rule 1 (ID: rule1) - https://example.com/rule1\nRule: Rule 2 (ID: rule2) - https://example.com/rule2',
-                },
-            ],
-            rules: [
-                {
-                    title: 'Rule 1',
-                    wmRuleId: 'rule1',
-                    url: 'https://example.com/rule1',
-                },
-                {
-                    title: 'Rule 2',
-                    wmRuleId: 'rule2',
-                    url: 'https://example.com/rule2',
-                },
-            ],
-        }
-
-        beforeEach(() => {
-            // Mock successful connection
-            client.connect = jest.fn().mockResolvedValue(undefined)
-            ;(client as any).isConnected = true
-
-            // Mock successful rules list
-            mockMcpClient.callTool.mockResolvedValue(mockRulesResult)
-        })
-
-        it('should list rules successfully', async () => {
-            const rules = await client.listRules()
-
-            expect(mockMcpClient.callTool).toHaveBeenCalledWith(
-                {
-                    name: 'list_rules',
-                    arguments: {},
-                },
-                expect.any(Object)
+        it('turns tool errors into exceptions', async () => {
+            state.failTools = true
+            await expect(client.validateApiSpecification('{}')).rejects.toThrow(
+                'Error validating API specification: linter is down'
             )
-
-            // Should use rules array directly when available
-            expect(rules).toHaveLength(2)
-            expect(rules[0]).toMatchObject({
-                title: 'Rule 1',
-                wmRuleId: 'rule1',
-                url: 'https://example.com/rule1',
-            })
-        })
-
-        it('should parse rules from text content when rules array is not available', async () => {
-            // Mock result without rules array
-            const textOnlyResult = {
-                content: [
-                    {
-                        type: 'text',
-                        text: 'Rule: Rule 1 (ID: rule1) - https://example.com/rule1\nRule: Rule 2 (ID: rule2) - https://example.com/rule2',
-                    },
-                ],
-            }
-
-            mockMcpClient.callTool.mockResolvedValueOnce(textOnlyResult)
-
-            const rules = await client.listRules()
-
-            // Should extract rules from text content
-            expect(rules).toHaveLength(2)
-            expect(rules[0]).toMatchObject({
-                title: 'Rule 1',
-                wmRuleId: 'rule1',
-                url: 'https://example.com/rule1',
-            })
-        })
-
-        it('should throw error if not connected', async () => {
-            // Set client as disconnected
-            ;(client as any).isConnected = false
-
             await expect(client.listRules()).rejects.toThrow(
-                'API Linter MCP Client is not connected'
+                'Error listing API linting rules: linter is down'
             )
         })
 
-        it('should handle listing errors', async () => {
-            const listError = new Error('Listing failed')
-            mockMcpClient.callTool.mockRejectedValueOnce(listError)
-
+        it('rejects results without structured content', async () => {
+            state.omitStructured = true
             await expect(client.listRules()).rejects.toThrow(
-                'Error listing API linting rules'
+                /no structured content/
             )
         })
 
-        it('should handle empty rules list', async () => {
-            const emptyResult = {
-                content: [
-                    {
-                        type: 'text',
-                        text: 'No rules found',
-                    },
-                ],
-                rules: [],
-            }
-
-            mockMcpClient.callTool.mockResolvedValueOnce(emptyResult)
-
-            const rules = await client.listRules()
-
-            expect(rules).toHaveLength(0)
+        it('rejects unknown prompts with a clear message', async () => {
+            await handler.close()
+            handler = createMcpHandler(() => {
+                const server = new McpServer({ name: 'empty', version: '1' })
+                server.registerTool('noop', {}, async () => ({ content: [] }))
+                return server
+            })
+            const other = newClient()
+            await other.connect()
+            await expect(other.getApiDesignReview('{}')).rejects.toThrow(
+                /Error getting API design review/
+            )
+            await other.disconnect()
         })
     })
 })
