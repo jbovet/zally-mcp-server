@@ -14,8 +14,8 @@ The OpenAPI MCP Server powers seamless communication between LLM and REST APIs b
 | **Retry Pattern** |  ✅  |  |
 | **Health Checks** |  ✅  |  |
 | **API Documentation** | ❌ |  Planning |
-| **Rate Limiting** | ❌ | Planning   |
-| **Security Controls** | ❌ |  |
+| **Rate Limiting** | ✅ | Per client IP on `/mcp`, in memory (see [Security](#security)) |
+| **Security Controls** | ✅ | Host and Origin validation, security headers, request size limit, sanitized errors, optional `/metrics` token |
 | **Error Handling** |  ✅  |  |
 | **OpenTelemtry** | ❌ | Planning  |
 
@@ -75,10 +75,31 @@ npm run build
 
 Environment variables:
 
-- `PORT`: Server port (default: 3000)
-- `APILINTER_URL`: API Linter service URL (default: <http://localhost:3000>)
-- `RETRY_COUNT`: Number of retry attempts for failed requests (default: 3)
-- `CIRCUIT_BREAKER_THRESHOLD`: Failure threshold to trigger the circuit breaker (default: 5)
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `PORT` | `3000` | Server port |
+| `APILINTER_URL` | `http://localhost:8080` | API Linter (Zally) service URL |
+| `APILINTER_TIMEOUT` | `10000` | Timeout of each request to the API Linter, in ms |
+| `APILINTER_MAX_RETRIES` | `3` | Retry attempts for failed requests |
+| `APILINTER_INITIAL_DELAY` / `APILINTER_MAX_DELAY` | `500` / `5000` | Retry backoff bounds, in ms |
+| `APILINTER_FAILURE_THRESHOLD` | `5` | Failures that open the circuit breaker |
+| `APILINTER_RESET_TIMEOUT` | `30000` | Time before the open circuit is retried, in ms |
+| `HEALTH_CHECK_INTERVAL` / `HEALTH_CHECK_TIMEOUT` | `60000` / `5000` | Health check interval and initial check timeout, in ms |
+| `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `http` or `debug` |
+
+### Security
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | Hostnames accepted in the `Host` header of `/mcp` requests (any port). **Set it to the name clients use** when the server is reached by another name (container name, DNS, ingress). `*` disables the check |
+| `ALLOWED_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Exact `Origin` values allowed to call `/mcp` from a browser. Requests without `Origin` (non-browser clients) are allowed |
+| `RATE_LIMIT_MAX` | `100` | Requests per client IP to `/mcp` in each window. `0` disables rate limiting |
+| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate limit window, in ms |
+| `TRUST_PROXY` | `false` | Express [`trust proxy`](https://expressjs.com/en/guide/behind-proxies.html): `true`, a hop count such as `1`, or trusted addresses/subnets. Set it behind a reverse proxy or load balancer, or every client shares the proxy's rate limit. Prefer a hop count or the proxy's addresses over `true`: `true` trusts any `X-Forwarded-For`, so a client can spoof it to dodge the rate limit |
+| `MAX_REQUEST_BODY_SIZE` | `4194304` (4 MiB) | Largest `/mcp` request body, in bytes; larger requests get `413` |
+| `METRICS_TOKEN` | _(unset)_ | When set, `/metrics` requires `Authorization: Bearer <token>` (Prometheus `authorization` scrape setting) |
+
+Invalid numeric values stop the server at startup with an error naming the variable.
 
 ## Running the Server
 
@@ -157,11 +178,15 @@ The MCP server provides the following pre-configured prompts:
 
 ## Security Notes
 
-- Implements origin validation to prevent DNS rebinding attacks
-- Uses Streamable HTTP transport in stateless mode for security
-- Only processes requests from trusted origins (localhost) in development
-- All API inputs are validated before processing
-- **Retry Logic and Circuit Breaker**: Enhance resilience and security by handling service failures gracefully
+- **DNS rebinding protection**: `/mcp` checks the `Host` header (`ALLOWED_HOSTS`) and the `Origin` header (`ALLOWED_ORIGINS`) and answers `403` otherwise. `/health` and `/metrics` skip the Host check so orchestrator probes that reach the pod by IP keep working
+- **Rate limiting**: each client IP can make `RATE_LIMIT_MAX` requests to `/mcp` per window, so one client cannot flood Zally. Over the limit the server answers `429` with `Retry-After` and `RateLimit` headers and counts it in `mcp_requests_rejected_total{reason="rate_limit"}`. Counters live in memory, so with several replicas each one applies the limit on its own; behind a proxy set `TRUST_PROXY`
+- **Request size limit**: bodies over `MAX_REQUEST_BODY_SIZE` are rejected with `413` before they are parsed or forwarded to Zally
+- **Security headers** (Helmet): `X-Content-Type-Options`, `Content-Security-Policy`, `X-Frame-Options` and others; `X-Powered-By` is removed
+- **No internal details in responses**: tool errors say only whether Zally rejected the specification or is unavailable, plus a reference to the server log entry; `/health` does not include upstream error messages
+- **Metrics**: `/metrics` can require a bearer token (`METRICS_TOKEN`). Rejected requests are counted in `mcp_requests_rejected_total` by reason (`invalid_host`, `invalid_origin`, `rate_limit`)
+- Uses Streamable HTTP transport in stateless mode
+- All tool inputs are validated against their schemas before processing
+- **Retry Logic and Circuit Breaker**: handle Zally failures gracefully
 
 ## Contributing
 

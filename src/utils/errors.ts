@@ -68,3 +68,30 @@ export class ApiLinterServerNetworkError extends ApLinterServerError {
         this.name = 'ApiLinterServerNetworkError'
     }
 }
+
+/**
+ * Upstream statuses meaning the linter rejected the request itself (for
+ * example an unparsable specification), as opposed to being unavailable.
+ */
+const REJECTED_REQUEST_STATUSES: ReadonlySet<number> = new Set([400, 422])
+
+/**
+ * Message that is safe to return to MCP clients for an error.
+ *
+ * Upstream error messages can carry internal details (addresses, URLs,
+ * stack traces), so clients only get a category; the full error belongs in
+ * the server logs.
+ */
+export function toPublicErrorMessage(error: unknown): string {
+    if (
+        error instanceof ApiLinterServerApiError &&
+        error.statusCode !== undefined &&
+        REJECTED_REQUEST_STATUSES.has(error.statusCode)
+    ) {
+        return 'The API linter rejected the request; check that the specification is valid OpenAPI or Swagger in JSON or YAML'
+    }
+    if (error instanceof ApLinterServerError) {
+        return 'The API linter service is unavailable; try again later'
+    }
+    return 'Internal server error'
+}

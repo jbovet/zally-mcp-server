@@ -49,6 +49,7 @@ export class HealthCheckService {
     private apiLinterMessage?: string
     private checkIntervalMs: number
     private lastCheckTime: number = 0
+    private inFlightCheck?: Promise<void>
 
     constructor(
         apiLinterService: ApiLinterService,
@@ -73,7 +74,7 @@ export class HealthCheckService {
         // Check if we need to refresh the API Linter status based on interval
         if (now - this.lastCheckTime >= this.checkIntervalMs) {
             try {
-                await this.checkApiLinterHealth()
+                await this.runCheck()
                 this.lastCheckTime = now
             } catch (error) {
                 this.logger.error('Error during health check', { error })
@@ -102,8 +103,21 @@ export class HealthCheckService {
      * Forces an immediate check of the API Linter service availability
      */
     async forceCheck(): Promise<void> {
-        await this.checkApiLinterHealth()
+        await this.runCheck()
         this.lastCheckTime = Date.now()
+    }
+
+    /**
+     * Runs one API Linter check at a time: callers that arrive while a check
+     * is in flight wait for it. /health is public and not rate limited, so
+     * otherwise a burst of requests on a stale status (or while the API
+     * Linter is slow) would each send a request to the API Linter.
+     */
+    private runCheck(): Promise<void> {
+        this.inFlightCheck ??= this.checkApiLinterHealth().finally(() => {
+            this.inFlightCheck = undefined
+        })
+        return this.inFlightCheck
     }
 
     /**
@@ -123,14 +137,12 @@ export class HealthCheckService {
             this.logger.debug('API Linter health check successful')
         } catch (error) {
             this.apiLinterStatus = 'unhealthy'
-            this.apiLinterMessage =
-                error instanceof Error
-                    ? `API Linter service unavailable: ${error.message}`
-                    : 'API Linter service unavailable: Unknown error'
+            // /health is public: the cause (addresses, upstream messages)
+            // goes to the logs only.
+            this.apiLinterMessage = 'API Linter service unavailable'
 
             this.logger.warn('API Linter health check failed', {
-                error,
-                message: this.apiLinterMessage,
+                error: error instanceof Error ? error.message : String(error),
             })
         }
 

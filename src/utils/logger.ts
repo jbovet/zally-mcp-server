@@ -1,3 +1,4 @@
+import { inspect } from 'util'
 import winston from 'winston'
 import { Config } from '../config/config'
 
@@ -21,6 +22,38 @@ export enum LogLevel {
 }
 
 /**
+ * Serializes log metadata for the console format. Errors keep their name
+ * and message, and values JSON cannot represent (circular references,
+ * BigInt) fall back to `util.inspect`, so logging never throws.
+ */
+export function formatMeta(meta: Record<string, unknown>): string {
+    try {
+        return JSON.stringify(meta, (_key, value) =>
+            value instanceof Error
+                ? { name: value.name, message: value.message }
+                : value
+        )
+    } catch {
+        return inspect(meta, { breakLength: Infinity, depth: 4 })
+    }
+}
+
+/**
+ * Console format: timestamp, level, message, metadata and stack.
+ */
+export const consoleLogFormat = winston.format.combine(
+    winston.format.timestamp(),
+    winston.format.colorize({ all: true }),
+    winston.format.printf((info) => {
+        const { timestamp, level, message, stack, ...meta } = info
+        delete meta.service
+        const metaText =
+            Object.keys(meta).length > 0 ? ` ${formatMeta(meta)}` : ''
+        return `${timestamp} ${level}: ${message}${metaText}${stack ? '\n' + stack : ''}`
+    })
+)
+
+/**
  * Creates a Winston logger instance configured for container environments.
  * All logs are directed to stdout/stderr instead of files.
  * @param config - The application configuration
@@ -35,19 +68,9 @@ export function createLogger(config: Config) {
         winston.format.json()
     )
 
-    // Define console format with colors for better readability in development
-    const consoleFormat = winston.format.combine(
-        winston.format.timestamp(),
-        winston.format.colorize({ all: true }),
-        winston.format.printf(
-            (info) =>
-                `${info.timestamp} ${info.level}: ${info.message}${info.stack ? '\n' + info.stack : ''}`
-        )
-    )
-
     // Choose format based on environment
     const logFormat =
-        config.environment === 'production' ? jsonLogFormat : consoleFormat
+        config.environment === 'production' ? jsonLogFormat : consoleLogFormat
 
     // Create the logger with configurations
     // Only use console transport which will log to stdout/stderr

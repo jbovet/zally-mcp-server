@@ -57,7 +57,18 @@ const mcpRequestCounter = new client.Counter({
     labelNames: ['transport', 'status'],
 })
 
+// MCP requests rejected before reaching the MCP handler
+const mcpRejectedRequestCounter = new client.Counter({
+    name: 'mcp_requests_rejected_total',
+    help: 'MCP requests rejected by the security checks, by reason',
+    labelNames: ['reason'],
+})
+
+/** Why a request to /mcp was rejected before the MCP handler saw it. */
+export type RejectionReason = 'invalid_host' | 'invalid_origin' | 'rate_limit'
+
 // Register metrics
+register.registerMetric(mcpRejectedRequestCounter)
 register.registerMetric(httpRequestDurationMicroseconds)
 register.registerMetric(httpRequestCounter)
 register.registerMetric(errorCounter)
@@ -139,5 +150,10 @@ export const Metrics = {
     // Record MCP request
     recordMcpRequest: (transport: string, status: 'success' | 'error') => {
         mcpRequestCounter.inc({ transport, status })
+    },
+
+    // Record an MCP request rejected by a security check
+    recordRejectedRequest: (reason: RejectionReason) => {
+        mcpRejectedRequestCounter.inc({ reason })
     },
 }

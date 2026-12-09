@@ -1,16 +1,12 @@
-import express from 'express'
-import cors from 'cors'
 import { config } from './config/config'
 import { ApiLinterHTTPClient } from './utils/apiLinterHttpClient'
 import { ApiLinterRepository } from './repositories/apiLinterRepository'
 import { ApiLinterService } from './services/apiLinterService'
 import { McpService } from './services/mcpService'
 import { HealthCheckService } from './services/healthCheckService'
-import { StreamableHttpController } from './controllers/streamableHttpController'
 import { LoggerService, getLogger } from './utils/logger'
-import { metricsMiddleware } from './middleware/metricsMiddleware'
-import { MetricsController } from './controllers/metricsController'
 import { Metrics } from './utils/metrics'
+import { createApp } from './app'
 
 async function main() {
     try {
@@ -22,8 +18,17 @@ async function main() {
         logger.debug('Server configuration', {
             config: {
                 ...config,
-                apiLinter: { ...config.apiLinter, url: '***' },
+                url: '***',
+                metrics: { token: config.metrics.token ? '***' : undefined },
             },
+        })
+        logger.info('Security settings', {
+            allowedHosts: config.allowedHosts,
+            allowedOrigins: config.allowedOrigins,
+            trustProxy: config.trustProxy,
+            maxRequestBodySize: config.maxRequestBodySize,
+            rateLimit: config.rateLimit.max > 0 ? config.rateLimit : 'disabled',
+            metricsAuth: config.metrics.token ? 'bearer token' : 'none',
         })
 
         const apiLinterHttpClient = new ApiLinterHTTPClient(config.url, {
@@ -74,69 +79,12 @@ async function main() {
             Metrics.recordError('server')
         }
 
-        const app = express()
-
-        app.use(
-            cors({
-                origin: config.allowedOrigins,
-                methods: ['OPTIONS', 'POST', 'GET'],
-            })
-        )
-
-        // Add metrics middleware to track all HTTP requests
-        app.use(metricsMiddleware)
-
-        // Add request logging middleware
-        app.use((req, res, next) => {
-            const start = Date.now()
-
-            res.on('finish', () => {
-                const duration = Date.now() - start
-                logger.http(
-                    `${req.method} ${req.originalUrl} ${res.statusCode} - ${duration}ms`
-                )
-            })
-
-            next()
-        })
-
-        // Enhanced health check endpoint
-        app.get('/health', async (req, res) => {
-            try {
-                const health = await healthCheckService.getHealth()
-
-                // Set status code based on health status
-                const statusCode = health.status === 'ok' ? 200 : 503
-
-                res.status(statusCode).json(health)
-            } catch (error) {
-                logger.error('Error getting health status', { error })
-
-                // Record error metric
-                Metrics.recordError('server')
-
-                res.status(500).json({
-                    status: 'unhealthy',
-                    uptime: process.uptime(),
-                    timestamp: new Date().toISOString(),
-                    error:
-                        error instanceof Error
-                            ? error.message
-                            : 'Unknown error',
-                })
-            }
-        })
-
-        // Initialize the metrics endpoint
-        new MetricsController(app, logger)
-
-        // Initialize the MCP streamable HTTP controller (one MCP server per request)
-        const mcpController = new StreamableHttpController(
-            app,
-            () => mcpService.createServer(),
+        const { app, close: closeApp } = createApp({
+            config,
             logger,
-            config.allowedOrigins
-        )
+            healthCheckService,
+            mcpServerFactory: () => mcpService.createServer(),
+        })
 
         // Start the server
         const httpServer = app.listen(config.port, () => {
@@ -154,8 +102,7 @@ async function main() {
         // Graceful shutdown
         const shutdown = (signal: string) => {
             logger.info(`Received ${signal}, shutting down`)
-            mcpController
-                .close()
+            closeApp()
                 .catch((error) =>
                     logger.error('Error closing MCP handler', { error })
                 )

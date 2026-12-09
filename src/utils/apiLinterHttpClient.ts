@@ -214,18 +214,22 @@ export class ApiLinterHTTPClient {
      */
     private handleError(error: unknown, operation: string): never {
         if (error instanceof AxiosError) {
-            if (error.response?.status === 401) {
+            const status = error.response?.status
+            if (status === 401) {
                 throw new ApiLinterServerAuthError(
-                    `Authentication failed when ${operation}`
+                    `Authentication failed when ${operation}`,
+                    status
                 )
             }
-            if (error.response?.status === 400) {
+            if (status === 400) {
                 throw new ApiLinterServerApiError(
-                    `Invalid format: ${error.message}`
+                    `Invalid format: ${error.message}`,
+                    status
                 )
             }
             throw new ApiLinterServerApiError(
-                `Failed to ${operation}: ${error.message}`
+                `Request failed when ${operation}: ${error.message}`,
+                status
             )
         }
 

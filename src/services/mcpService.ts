@@ -1,8 +1,10 @@
+import { randomUUID } from 'crypto'
 import { McpServer, CallToolResult } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 import { ApiLinterService } from './apiLinterService'
 import { AppLogger } from '../utils/logger'
 import { Metrics } from '../utils/metrics'
+import { toPublicErrorMessage } from '../utils/errors'
 import { LinterResult, Violation } from '../models/apiLinter'
 
 /** Metadata the server advertises to clients (initialize / server/discover). */
@@ -134,7 +136,7 @@ export class McpService {
         details: Record<string, unknown>,
         handler: () => Promise<CallToolResult>
     ): Promise<CallToolResult> {
-        const requestId = `${toolName}-${Date.now()}`
+        const requestId = randomUUID()
         const startTime = Date.now()
         this.logger.info(`Handling ${toolName} tool request`, {
             requestId,
@@ -152,14 +154,16 @@ export class McpService {
             Metrics.recordMcpTool(toolName, 'failure', Date.now() - startTime)
             this.logger.error(`Error in ${toolName}`, {
                 requestId,
-                error,
+                error: error instanceof Error ? error.message : String(error),
                 stack: error instanceof Error ? error.stack : undefined,
             })
+            // Internal details stay in the logs; the reference ties the
+            // client's error to the log entry.
             return {
                 content: [
                     {
                         type: 'text',
-                        text: `${toolName} failed: ${error instanceof Error ? error.message : String(error)}`,
+                        text: `${toolName} failed: ${toPublicErrorMessage(error)} (reference: ${requestId})`,
                     },
                 ],
                 isError: true,

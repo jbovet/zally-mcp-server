@@ -12,6 +12,10 @@ import {
 import { ApiLinterService } from './apiLinterService'
 import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { AppLogger } from '../utils/logger'
+import {
+    ApiLinterServerApiError,
+    ApiLinterServerNetworkError,
+} from '../utils/errors'
 
 jest.mock('../utils/metrics', () => ({
     Metrics: {
@@ -273,7 +277,9 @@ describe('McpService', () => {
 
         it('returns a tool error when the linter fails', async () => {
             linter.validateSpecification.mockRejectedValue(
-                new Error('linter down')
+                new ApiLinterServerNetworkError(
+                    'Network error when validating specification: connect ECONNREFUSED 10.0.0.5:8080'
+                )
             )
 
             const result = await client.callTool({
@@ -282,13 +288,40 @@ describe('McpService', () => {
             })
 
             expect(result.isError).toBe(true)
-            expect(result.content).toEqual([
-                {
-                    type: 'text',
-                    text: 'validate_api_specification failed: linter down',
-                },
-            ])
-            expect(logger.error).toHaveBeenCalled()
+            const [content] = result.content as { text: string }[]
+            expect(content.text).toMatch(
+                /^validate_api_specification failed: The API linter service is unavailable; try again later \(reference: [0-9a-f-]{36}\)$/
+            )
+            expect(content.text).not.toContain('10.0.0.5')
+
+            // The reference ties the client's error to the log entry.
+            const reference = content.text.match(/reference: ([0-9a-f-]+)/)![1]
+            expect(logger.error).toHaveBeenCalledWith(
+                'Error in validate_api_specification',
+                expect.objectContaining({
+                    requestId: reference,
+                    error: expect.stringContaining('10.0.0.5'),
+                })
+            )
+        })
+
+        it('tells the client when the linter rejects the specification', async () => {
+            linter.validateSpecification.mockRejectedValue(
+                new ApiLinterServerApiError(
+                    'Invalid format: Request failed with status code 400',
+                    400
+                )
+            )
+
+            const result = await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: 'not a spec' },
+            })
+
+            expect(result.isError).toBe(true)
+            expect((result.content as { text: string }[])[0].text).toContain(
+                'The API linter rejected the request'
+            )
         })
 
         it('rejects calls without the required spec argument', async () => {

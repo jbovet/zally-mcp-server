@@ -3,6 +3,7 @@ import {
     ApiLinterServerAuthError,
     ApiLinterServerApiError,
     ApiLinterServerNetworkError,
+    toPublicErrorMessage,
 } from './errors'
 
 describe('ApiLinterServer Error Classes', () => {
@@ -265,5 +266,43 @@ describe('ApiLinterServer Error Classes', () => {
             expect(networkError instanceof ApiLinterServerAuthError).toBe(false)
             expect(networkError instanceof ApiLinterServerApiError).toBe(false)
         })
+    })
+})
+
+describe('toPublicErrorMessage', () => {
+    const REJECTED =
+        'The API linter rejected the request; check that the specification is valid OpenAPI or Swagger in JSON or YAML'
+    const UNAVAILABLE = 'The API linter service is unavailable; try again later'
+
+    it.each([400, 422])(
+        'reports an upstream %p as a rejected request',
+        (status) => {
+            expect(
+                toPublicErrorMessage(
+                    new ApiLinterServerApiError('Invalid format: x', status)
+                )
+            ).toBe(REJECTED)
+        }
+    )
+
+    it.each([
+        ['an upstream 5xx', new ApiLinterServerApiError('boom', 503)],
+        ['an API error without status', new ApiLinterServerApiError('boom')],
+        ['an auth error', new ApiLinterServerAuthError('denied', 401)],
+        [
+            'a network error',
+            new ApiLinterServerNetworkError(
+                'Network error: connect ECONNREFUSED 10.0.0.5:8080'
+            ),
+        ],
+    ])('reports %s as unavailable', (_case, error) => {
+        expect(toPublicErrorMessage(error)).toBe(UNAVAILABLE)
+    })
+
+    it('hides unexpected errors behind a generic message', () => {
+        expect(toPublicErrorMessage(new Error('secret detail'))).toBe(
+            'Internal server error'
+        )
+        expect(toPublicErrorMessage('a string')).toBe('Internal server error')
     })
 })
