@@ -95,6 +95,16 @@ describe('Metrics', () => {
         })
     })
 
+    describe('recordRejectedRequest', () => {
+        it('should increment the rejected request counter with the reason', () => {
+            Metrics.recordRejectedRequest('rate_limit')
+
+            expect(mockCounter.inc).toHaveBeenCalledWith({
+                reason: 'rate_limit',
+            })
+        })
+    })
+
     describe('recordError', () => {
         it('should increment the error counter with the appropriate type', () => {
             const errorTypes: ('client' | 'server' | 'network')[] = [

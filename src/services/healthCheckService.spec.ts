@@ -79,18 +79,15 @@ describe('HealthCheckService', () => {
             // Verify status is unhealthy
             expect(health.status).toBe('unhealthy')
             expect(health.services.apiLinter.status).toBe('unhealthy')
-            expect(health.services.apiLinter.message).toContain('unavailable')
-            expect(health.services.apiLinter.message).toContain(
-                'Connection refused'
+            // /health is public: the cause is logged, not returned
+            expect(health.services.apiLinter.message).toBe(
+                'API Linter service unavailable'
             )
 
             // Verify logging occurred
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 'API Linter health check failed',
-                expect.objectContaining({
-                    error: testError,
-                    message: expect.stringContaining('Connection refused'),
-                })
+                { error: 'Connection refused' }
             )
         })
 
@@ -156,14 +153,45 @@ describe('HealthCheckService', () => {
             // Verify error handling
             expect(mockLogger.warn).toHaveBeenCalledWith(
                 'API Linter health check failed',
-                expect.objectContaining({
-                    error: testError,
-                })
+                { error: 'Network error' }
             )
 
             // Get health to verify status was updated
             const health = await healthCheckService.getHealth()
             expect(health.status).toBe('unhealthy')
+        })
+    })
+
+    describe('concurrent checks', () => {
+        it('sends one request to the API Linter for a burst of /health calls', async () => {
+            let release!: () => void
+            mockApiLinterService.getLintingRules.mockReturnValue(
+                new Promise((resolve) => {
+                    release = () => resolve([])
+                })
+            )
+
+            const burst = Promise.all(
+                Array.from({ length: 20 }, () => healthCheckService.getHealth())
+            )
+            release()
+            const results = await burst
+
+            expect(mockApiLinterService.getLintingRules).toHaveBeenCalledTimes(
+                1
+            )
+            expect(results.every((r) => r.status === 'ok')).toBe(true)
+        })
+
+        it('checks again once the previous check has finished', async () => {
+            mockApiLinterService.getLintingRules.mockResolvedValue([])
+
+            await healthCheckService.forceCheck()
+            await healthCheckService.forceCheck()
+
+            expect(mockApiLinterService.getLintingRules).toHaveBeenCalledTimes(
+                2
+            )
         })
     })
 })

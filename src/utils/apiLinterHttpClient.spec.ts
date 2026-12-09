@@ -1,7 +1,20 @@
-import axios from 'axios'
+import axios, { AxiosError, AxiosResponse } from 'axios'
 import { ApiLinterHTTPClient } from './apiLinterHttpClient'
+import {
+    ApiLinterServerApiError,
+    ApiLinterServerAuthError,
+    ApiLinterServerNetworkError,
+} from './errors'
 
-jest.mock('axios')
+// Mock the HTTP calls but keep the real AxiosError, which the client checks.
+jest.mock('axios', () => {
+    const actual = jest.requireActual('axios')
+    return {
+        __esModule: true,
+        ...actual,
+        default: { get: jest.fn(), post: jest.fn() },
+    }
+})
 jest.mock('./logger', () => {
     const logger = {
         error: jest.fn(),
@@ -87,6 +100,45 @@ describe('ApiLinterHTTPClient.validateSpec', () => {
                 ignore_rules: ['215', '101'],
             },
             expect.any(Object)
+        )
+    })
+})
+
+describe('ApiLinterHTTPClient errors', () => {
+    const httpError = (status: number) =>
+        new AxiosError(
+            `Request failed with status code ${status}`,
+            'ERR_BAD_RESPONSE',
+            undefined,
+            undefined,
+            { status } as AxiosResponse
+        )
+
+    beforeEach(() => mockedPost.mockReset())
+
+    it.each([
+        [400, ApiLinterServerApiError],
+        [401, ApiLinterServerAuthError],
+        [422, ApiLinterServerApiError],
+        [503, ApiLinterServerApiError],
+    ])('keeps the upstream status %p', async (status, errorClass) => {
+        mockedPost.mockRejectedValue(httpError(status))
+
+        const error = await newClient()
+            .validateSpec('{}')
+            .catch((e: unknown) => e)
+
+        expect(error).toBeInstanceOf(errorClass)
+        expect(error).toMatchObject({ statusCode: status })
+    })
+
+    it('reports a failure without a response as a network error', async () => {
+        mockedPost.mockRejectedValue(
+            new Error('connect ECONNREFUSED 10.0.0.5:8080')
+        )
+
+        await expect(newClient().validateSpec('{}')).rejects.toBeInstanceOf(
+            ApiLinterServerNetworkError
         )
     })
 })

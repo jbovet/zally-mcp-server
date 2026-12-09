@@ -1,5 +1,7 @@
 import { MetricsController } from './metricsController'
-import { Express, Request, Response } from 'express'
+import express, { Express, Request, Response } from 'express'
+import request from 'supertest'
+import { closeLocalServers, serveLocal } from '../testing/serveLocal'
 import { Metrics } from '../utils/metrics'
 import { AppLogger } from '../utils/logger'
 
@@ -20,6 +22,8 @@ jest.mock('../utils/logger', () => ({
 }))
 
 describe('MetricsController', () => {
+    afterEach(closeLocalServers)
+
     let mockApp: Partial<Express>
     let mockLogger: AppLogger
     let mockRequest: Partial<Request>
@@ -59,6 +63,7 @@ describe('MetricsController', () => {
         // Verify that the endpoint was registered
         expect(mockGetHandler).toHaveBeenCalledWith(
             '/metrics',
+            expect.any(Function),
             expect.any(Function)
         )
         expect(mockLogger.debug).toHaveBeenCalledWith(
@@ -72,7 +77,7 @@ describe('MetricsController', () => {
         ;(Metrics.getMetrics as jest.Mock).mockResolvedValue(mockMetricsData)
 
         // Get the registered handler function
-        const handlerFn = mockGetHandler.mock.calls[0][1]
+        const handlerFn = mockGetHandler.mock.calls[0].at(-1)
 
         // Call the handler
         await handlerFn(mockRequest, mockResponse)
@@ -99,7 +104,7 @@ describe('MetricsController', () => {
         ;(Metrics.getMetrics as jest.Mock).mockRejectedValue(mockError)
 
         // Get the registered handler function
-        const handlerFn = mockGetHandler.mock.calls[0][1]
+        const handlerFn = mockGetHandler.mock.calls[0].at(-1)
 
         // Call the handler
         await handlerFn(mockRequest, mockResponse)
@@ -133,5 +138,61 @@ describe('MetricsController', () => {
         expect(newLogger.debug).toHaveBeenCalledWith(
             'MetricsEndpoint initialized'
         )
+    })
+
+    describe('bearer token', () => {
+        const TOKEN = 's3cret-token'
+        let url: string
+
+        beforeEach(async () => {
+            ;(Metrics.getMetrics as jest.Mock).mockResolvedValue('metrics 1')
+            const app = express()
+            new MetricsController(app, mockLogger, { token: TOKEN })
+            url = await serveLocal(app)
+        })
+
+        it('serves metrics with the right token', async () => {
+            const res = await request(url)
+                .get('/metrics')
+                .set('Authorization', `Bearer ${TOKEN}`)
+
+            expect(res.status).toBe(200)
+            expect(res.text).toBe('metrics 1')
+        })
+
+        it('accepts the scheme in any case', async () => {
+            const res = await request(url)
+                .get('/metrics')
+                .set('Authorization', `bearer ${TOKEN}`)
+
+            expect(res.status).toBe(200)
+        })
+
+        it.each([
+            ['no Authorization header', undefined],
+            ['a wrong token', 'Bearer wrong'],
+            ['a token prefix', `Bearer ${TOKEN.slice(0, 4)}`],
+            ['another scheme', `Basic ${TOKEN}`],
+            ['a missing token', 'Bearer'],
+        ])('answers 401 to %s', async (_case, header) => {
+            const req = request(url).get('/metrics')
+            const res = await (header ? req.set('Authorization', header) : req)
+
+            expect(res.status).toBe(401)
+            expect(res.headers['www-authenticate']).toBe(
+                'Bearer realm="metrics"'
+            )
+            expect(res.text).not.toContain('metrics 1')
+            expect(Metrics.getMetrics).not.toHaveBeenCalled()
+        })
+
+        it('stays open when no token is configured', async () => {
+            const openApp = express()
+            new MetricsController(openApp, mockLogger)
+
+            const res = await request(await serveLocal(openApp)).get('/metrics')
+
+            expect(res.status).toBe(200)
+        })
     })
 })
