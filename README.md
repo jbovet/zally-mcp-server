@@ -88,8 +88,11 @@ Environment variables:
 | `APILINTER_FAILURE_THRESHOLD` | `5` | Consecutive API Linter failures that open the circuit breaker. Rejected requests do not count |
 | `APILINTER_RESET_TIMEOUT` | `30000` | Time before the open circuit is retried, in ms |
 | `HEALTH_CHECK_INTERVAL` / `HEALTH_CHECK_TIMEOUT` | `60000` / `5000` | Health check interval and initial check timeout, in ms |
+| `HEALTH_CHECK_REQUEST_TIMEOUT` | `2000` | Timeout of the single request a health check sends to Zally, in ms. Health checks are not retried and skip the circuit breaker, so `/health` answers within this time; keep it below your probe's timeout (3 s in the Docker `HEALTHCHECK`) |
 | `RULES_CACHE_TTL_MS` | `300000` | How long the rule set is cached for `list_rules`, `get_rule_categories` and the resources, in ms. `0` disables the cache. Health checks always ask Zally |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `http` or `debug` |
+
+`/health` answers `503` while Zally is unreachable. Use it as a readiness probe rather than a liveness probe: restarting this server does not bring Zally back.
 
 ### Security
 

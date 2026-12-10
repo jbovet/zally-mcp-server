@@ -12,7 +12,7 @@ describe('HealthCheckService', () => {
 
         // Mock ApiLinterService
         mockApiLinterService = {
-            getLintingRules: jest.fn(),
+            checkAvailability: jest.fn(),
             validateSpecification: jest.fn(),
             validateSpecificationIgnoringRules: jest.fn(),
             formatLinterResults: jest.fn(),
@@ -39,7 +39,7 @@ describe('HealthCheckService', () => {
     describe('getHealth', () => {
         it('should return healthy status when API Linter is available', async () => {
             // Setup mock to return successfully
-            mockApiLinterService.getLintingRules.mockResolvedValue([])
+            mockApiLinterService.checkAvailability.mockResolvedValue(undefined)
 
             // Force a check to ensure status is updated
             await healthCheckService.forceCheck()
@@ -68,7 +68,7 @@ describe('HealthCheckService', () => {
         it('should return unhealthy status when API Linter is unavailable', async () => {
             // Setup mock to throw an error
             const testError = new Error('Connection refused')
-            mockApiLinterService.getLintingRules.mockRejectedValue(testError)
+            mockApiLinterService.checkAvailability.mockRejectedValue(testError)
 
             // Force a check to ensure status is updated
             await healthCheckService.forceCheck()
@@ -93,26 +93,28 @@ describe('HealthCheckService', () => {
 
         it('should not check API Linter status if interval has not passed', async () => {
             // Setup initial successful check
-            mockApiLinterService.getLintingRules.mockResolvedValue([])
+            mockApiLinterService.checkAvailability.mockResolvedValue(undefined)
             await healthCheckService.forceCheck()
 
             // Reset the mock to verify it's not called again
-            mockApiLinterService.getLintingRules.mockClear()
+            mockApiLinterService.checkAvailability.mockClear()
 
             // Get health status immediately (before interval passes)
             await healthCheckService.getHealth()
 
-            // Verify the getLintingRules method wasn't called again
-            expect(mockApiLinterService.getLintingRules).not.toHaveBeenCalled()
+            // Verify the checkAvailability method wasn't called again
+            expect(
+                mockApiLinterService.checkAvailability
+            ).not.toHaveBeenCalled()
         })
 
         it('should check API Linter status if interval has passed', async () => {
             // Setup initial successful check
-            mockApiLinterService.getLintingRules.mockResolvedValue([])
+            mockApiLinterService.checkAvailability.mockResolvedValue(undefined)
             await healthCheckService.forceCheck()
 
             // Reset the mock to verify it's called again
-            mockApiLinterService.getLintingRules.mockClear()
+            mockApiLinterService.checkAvailability.mockClear()
 
             // Wait for interval to pass
             await new Promise((resolve) => setTimeout(resolve, 150))
@@ -120,21 +122,21 @@ describe('HealthCheckService', () => {
             // Get health status after interval
             await healthCheckService.getHealth()
 
-            // Verify the getLintingRules method was called again
-            expect(mockApiLinterService.getLintingRules).toHaveBeenCalled()
+            // Verify the checkAvailability method was called again
+            expect(mockApiLinterService.checkAvailability).toHaveBeenCalled()
         })
     })
 
     describe('forceCheck', () => {
         it('should immediately check API Linter status', async () => {
             // Setup mock
-            mockApiLinterService.getLintingRules.mockResolvedValue([])
+            mockApiLinterService.checkAvailability.mockResolvedValue(undefined)
 
             // Force check
             await healthCheckService.forceCheck()
 
-            // Verify the getLintingRules method was called
-            expect(mockApiLinterService.getLintingRules).toHaveBeenCalled()
+            // Verify the checkAvailability method was called
+            expect(mockApiLinterService.checkAvailability).toHaveBeenCalled()
 
             // Verify logging
             expect(mockLogger.debug).toHaveBeenCalledWith(
@@ -145,7 +147,7 @@ describe('HealthCheckService', () => {
         it('should handle errors during forced check', async () => {
             // Setup mock to throw
             const testError = new Error('Network error')
-            mockApiLinterService.getLintingRules.mockRejectedValue(testError)
+            mockApiLinterService.checkAvailability.mockRejectedValue(testError)
 
             // Force check
             await healthCheckService.forceCheck()
@@ -165,9 +167,9 @@ describe('HealthCheckService', () => {
     describe('concurrent checks', () => {
         it('sends one request to the API Linter for a burst of /health calls', async () => {
             let release!: () => void
-            mockApiLinterService.getLintingRules.mockReturnValue(
+            mockApiLinterService.checkAvailability.mockReturnValue(
                 new Promise((resolve) => {
-                    release = () => resolve([])
+                    release = () => resolve()
                 })
             )
 
@@ -177,20 +179,47 @@ describe('HealthCheckService', () => {
             release()
             const results = await burst
 
-            expect(mockApiLinterService.getLintingRules).toHaveBeenCalledTimes(
-                1
-            )
+            expect(
+                mockApiLinterService.checkAvailability
+            ).toHaveBeenCalledTimes(1)
             expect(results.every((r) => r.status === 'ok')).toBe(true)
         })
 
         it('checks again once the previous check has finished', async () => {
-            mockApiLinterService.getLintingRules.mockResolvedValue([])
+            mockApiLinterService.checkAvailability.mockResolvedValue(undefined)
 
             await healthCheckService.forceCheck()
             await healthCheckService.forceCheck()
 
-            expect(mockApiLinterService.getLintingRules).toHaveBeenCalledTimes(
-                2
+            expect(
+                mockApiLinterService.checkAvailability
+            ).toHaveBeenCalledTimes(2)
+        })
+    })
+
+    describe('request timeout', () => {
+        it('bounds each check by 2 s by default', async () => {
+            mockApiLinterService.checkAvailability.mockResolvedValue(undefined)
+
+            await healthCheckService.forceCheck()
+
+            expect(mockApiLinterService.checkAvailability).toHaveBeenCalledWith(
+                2000
+            )
+        })
+
+        it('uses the configured request timeout', async () => {
+            mockApiLinterService.checkAvailability.mockResolvedValue(undefined)
+            const service = new HealthCheckService(
+                mockApiLinterService,
+                mockLogger,
+                { requestTimeoutMs: 750 }
+            )
+
+            await service.forceCheck()
+
+            expect(mockApiLinterService.checkAvailability).toHaveBeenCalledWith(
+                750
             )
         })
     })

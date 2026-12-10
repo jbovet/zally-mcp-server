@@ -97,7 +97,7 @@ describe('ApiLinterService.getCachedLintingRules', () => {
         expect(getRules).toHaveBeenCalledTimes(2)
     })
 
-    it('leaves getLintingRules uncached, for health checks', async () => {
+    it('leaves getLintingRules uncached', async () => {
         const linter = service(60_000)
 
         await linter.getCachedLintingRules()
@@ -143,5 +143,19 @@ describe('ApiLinterService validation errors', () => {
             'Error validating API specification',
             expect.anything()
         )
+    })
+})
+
+describe('ApiLinterService.checkAvailability', () => {
+    it('asks the repository with the given timeout', async () => {
+        const checkAvailability = jest.fn().mockResolvedValue(undefined)
+        const linter = new ApiLinterService(
+            { checkAvailability } as unknown as ApiLinterRepository,
+            { debug: jest.fn() } as unknown as AppLogger
+        )
+
+        await linter.checkAvailability(1500)
+
+        expect(checkAvailability).toHaveBeenCalledWith(1500)
     })
 })

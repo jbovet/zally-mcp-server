@@ -40,7 +40,10 @@ async function main() {
         const healthCheckService = new HealthCheckService(
             apiLinterService,
             logger,
-            { checkIntervalMs: config.healthCheck.checkIntervalMs }
+            {
+                checkIntervalMs: config.healthCheck.checkIntervalMs,
+                requestTimeoutMs: config.healthCheck.requestTimeoutMs,
+            }
         )
 
         // Force an initial health check with timeout

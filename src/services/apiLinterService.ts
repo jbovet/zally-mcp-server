@@ -169,12 +169,23 @@ export class ApiLinterService {
     }
 
     /**
+     * Checks that the API Linter answers, for health checks: one request
+     * with the given timeout, without retries and outside the circuit
+     * breaker, so a check never takes longer than `timeoutMs`.
+     * @param timeoutMs - Timeout of the request, in ms
+     * @throws ApLinterServerError when the API Linter does not answer
+     */
+    async checkAvailability(timeoutMs: number): Promise<void> {
+        await this.apiLinterRepository.checkAvailability(timeoutMs)
+    }
+
+    /**
      * Gets the active rules for MCP clients (tools and resources), cached
      * for `rulesCacheTtlMs`: Zally's rule set only changes when it is
      * redeployed, and listing it on every call would multiply upstream
      * requests. Concurrent callers share one upstream request, and failures
-     * are not cached. Health checks use {@link getLintingRules}, which always
-     * asks Zally.
+     * are not cached. Health checks use {@link checkAvailability}, which
+     * always asks Zally.
      */
     async getCachedLintingRules(): Promise<Rule[]> {
         if (this.rulesCache && Date.now() < this.rulesCache.expiresAt) {

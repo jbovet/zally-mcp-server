@@ -510,9 +510,12 @@ export function createOpenApiDocument() {
                     summary: 'Check the health of the server and of Zally',
                     description:
                         'Reports whether the server can reach Zally. The ' +
-                        'Zally check is cached for `HEALTH_CHECK_INTERVAL` ' +
-                        'milliseconds. Not subject to the `Host` check, so ' +
-                        'probes that reach the server by IP work.',
+                        'Zally check is one request, without retries, ' +
+                        'bounded by `HEALTH_CHECK_REQUEST_TIMEOUT` ' +
+                        'milliseconds, and its result is cached for ' +
+                        '`HEALTH_CHECK_INTERVAL` milliseconds. Not subject ' +
+                        'to the `Host` check, so probes that reach the ' +
+                        'server by IP work.',
                     responses: {
                         '200': {
                             description: 'The server and Zally are healthy',

@@ -177,46 +177,81 @@ export class ApiLinterHTTPClient {
     }
 
     /**
-     * Runs one request to Zally behind the circuit breaker and the retries,
-     * and maps failures to ApiLinter errors. Inside a trace it gets an
-     * `apilinter.<operation>` span that groups the HTTP attempts and records
-     * how many there were and the circuit breaker state, and its duration
-     * and outcome go to the `apilinter` metrics.
+     * Checks that Zally answers, for health checks: a single request to
+     * `/supported-rules` with its own timeout, without retries and outside
+     * the circuit breaker. A health probe has to get its answer within its
+     * own timeout (3 s for the Docker HEALTHCHECK), which the retries alone
+     * can exceed, and probing must not change the circuit that protects the
+     * tools.
+     * @param timeoutMs - Timeout of the request, in ms
+     * @throws ApLinterServerError when Zally does not answer with a 2xx
+     */
+    async checkAvailability(timeoutMs: number): Promise<void> {
+        await this.execute(
+            'healthCheck',
+            'checking availability',
+            async () => {
+                await axios.get(
+                    `${this.apiLinterUrl}/supported-rules?isActive=true`,
+                    { ...this.requestConfig, timeout: timeoutMs }
+                )
+            },
+            { resilient: false }
+        )
+    }
+
+    /**
+     * Runs one request to Zally and maps failures to ApiLinter errors. By
+     * default the request runs behind the circuit breaker and the retries;
+     * with `resilient: false` it is attempted once, without them. Inside a
+     * trace it gets an `apilinter.<operation>` span that groups the HTTP
+     * attempts and records how many there were (and the circuit breaker
+     * state), and its duration and outcome go to the `apilinter` metrics.
      * @param operation - Operation name, for logs, spans and the resilience helpers
      * @param description - What the request does, for error messages
      * @param request - One attempt of the request
+     * @param options.resilient - Use the circuit breaker and retries (default: true)
      */
     private execute<T>(
         operation: string,
         description: string,
-        request: () => Promise<T>
+        request: () => Promise<T>,
+        { resilient = true }: { resilient?: boolean } = {}
     ): Promise<T> {
         return withSpan(
             `apilinter.${operation}`,
             {
                 'apilinter.operation': operation,
-                'apilinter.circuit_breaker.state':
-                    this.circuitBreaker.getState(),
+                ...(resilient
+                    ? {
+                          'apilinter.circuit_breaker.state':
+                              this.circuitBreaker.getState(),
+                      }
+                    : {}),
             },
             async (span) => {
                 const started = performance.now()
                 let attempts = 0
                 let outcome: Outcome = 'success'
                 let errorType: string | undefined
+                const attempt = async () => {
+                    attempts++
+                    try {
+                        return await request()
+                    } catch (error) {
+                        throw this.toApiLinterError(error, description)
+                    }
+                }
                 try {
+                    if (!resilient) {
+                        return await attempt()
+                    }
                     return await this.circuitBreaker.execute(
                         () =>
-                            this.retryManager.executeWithRetry(async () => {
-                                attempts++
-                                try {
-                                    return await request()
-                                } catch (error) {
-                                    throw this.toApiLinterError(
-                                        error,
-                                        description
-                                    )
-                                }
-                            }, operation),
+                            this.retryManager.executeWithRetry(
+                                attempt,
+                                operation
+                            ),
                         operation
                     )
                 } catch (error) {

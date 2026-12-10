@@ -46,6 +46,15 @@ export class ApiLinterRepository {
     }
 
     /**
+     * Checks that the API Linter server answers, with one quick request
+     * (no retries, no circuit breaker). For health checks.
+     * @param timeoutMs - Timeout of the request, in ms
+     */
+    async checkAvailability(timeoutMs: number): Promise<void> {
+        await this.apiLinterClient.checkAvailability(timeoutMs)
+    }
+
+    /**
      * Validates an API specification against the linter's active rules.
      * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
      * @param ignoreRuleIds - Optional rule IDs (rule codes) to skip during validation

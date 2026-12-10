@@ -38,6 +38,17 @@ export interface HealthStatus {
     version: string
 }
 
+export interface HealthCheckOptions {
+    /** How long a check result is reused, in ms. Default: 60000. */
+    checkIntervalMs?: number
+    /**
+     * Timeout of the one request a check makes to the API Linter, in ms.
+     * Keep it below the probe's timeout (3 s for the Docker HEALTHCHECK).
+     * Default: 2000.
+     */
+    requestTimeoutMs?: number
+}
+
 /**
  * Service that handles application health checks
  */
@@ -48,19 +59,22 @@ export class HealthCheckService {
     private apiLinterStatus: 'ok' | 'unhealthy' = 'unhealthy'
     private apiLinterMessage?: string
     private checkIntervalMs: number
+    private requestTimeoutMs: number
     private lastCheckTime: number = 0
     private inFlightCheck?: Promise<void>
 
     constructor(
         apiLinterService: ApiLinterService,
         logger: AppLogger,
-        options: { checkIntervalMs?: number } = {}
+        options: HealthCheckOptions = {}
     ) {
         this.apiLinterService = apiLinterService
         this.logger = logger
         this.checkIntervalMs = options.checkIntervalMs || 60000 // Default to 1 minute
+        this.requestTimeoutMs = options.requestTimeoutMs || 2000
         this.logger.debug('HealthCheckService initialized', {
             checkIntervalMs: this.checkIntervalMs,
+            requestTimeoutMs: this.requestTimeoutMs,
         })
     }
 
@@ -121,16 +135,15 @@ export class HealthCheckService {
     }
 
     /**
-     * Checks the health of the API Linter service
-     * This is done by making a lightweight call to the API Linter service
+     * Checks the health of the API Linter service with one lightweight
+     * request, bounded by `requestTimeoutMs`: no retries and no circuit
+     * breaker, so a probe gets its answer (200 or 503) in time.
      */
     private async checkApiLinterHealth(): Promise<void> {
         this.logger.debug('Checking API Linter service health')
 
         try {
-            // Use a lightweight operation to check connectivity
-            // Getting rules is a good test as it's simple and should be quick
-            await this.apiLinterService.getLintingRules()
+            await this.apiLinterService.checkAvailability(this.requestTimeoutMs)
 
             this.apiLinterStatus = 'ok'
             this.apiLinterMessage = 'API Linter service is available'

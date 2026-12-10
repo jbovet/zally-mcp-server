@@ -98,6 +98,20 @@ describe('config', () => {
         expect(loadWith({ RULES_CACHE_TTL_MS: '0' }).rulesCacheTtlMs).toBe(0)
     })
 
+    it('bounds the health check request by 2 s unless HEALTH_CHECK_REQUEST_TIMEOUT says otherwise', () => {
+        expect(
+            loadWith({ HEALTH_CHECK_REQUEST_TIMEOUT: undefined }).healthCheck
+                .requestTimeoutMs
+        ).toBe(2000)
+        expect(
+            loadWith({ HEALTH_CHECK_REQUEST_TIMEOUT: '500' }).healthCheck
+                .requestTimeoutMs
+        ).toBe(500)
+        expect(() => loadWith({ HEALTH_CHECK_REQUEST_TIMEOUT: '0' })).toThrow(
+            'Invalid value for HEALTH_CHECK_REQUEST_TIMEOUT'
+        )
+    })
+
     it('trims METRICS_TOKEN and treats a blank one as unset', () => {
         expect(loadWith({ METRICS_TOKEN: ' tok ' }).metrics.token).toBe('tok')
         expect(loadWith({ METRICS_TOKEN: '   ' }).metrics.token).toBeUndefined()
