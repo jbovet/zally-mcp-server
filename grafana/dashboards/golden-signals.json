@@ -857,7 +857,7 @@
         {
             "type": "timeseries",
             "title": "API linter calls by operation and outcome",
-            "description": "Calls to Zally per second: success, rejected (e.g. an invalid specification) or failure",
+            "description": "Calls to Zally per second: success, rejected (e.g. an invalid specification), failure or cancelled (the MCP client gave up)",
             "id": 15,
             "datasource": {
                 "type": "prometheus",
@@ -943,6 +943,21 @@
                                 "value": {
                                     "mode": "fixed",
                                     "fixedColor": "red"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "matcher": {
+                            "id": "byRegexp",
+                            "options": ".* cancelled"
+                        },
+                        "properties": [
+                            {
+                                "id": "color",
+                                "value": {
+                                    "mode": "fixed",
+                                    "fixedColor": "text"
                                 }
                             }
                         ]

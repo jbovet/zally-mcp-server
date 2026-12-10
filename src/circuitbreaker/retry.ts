@@ -49,33 +49,38 @@ export class RetryManager {
      * Executes a function with retry logic
      * @param fn The function to execute and potentially retry
      * @param context Optional context name for logging
+     * @param signal Aborted when the caller gives up: no attempt starts
+     *   after that, and a backoff wait in progress ends at once
      * @returns The result of the function if successful
-     * @throws The last error encountered if all retries fail
+     * @throws The last error encountered if all retries fail, or the
+     *   signal's reason once it is aborted
      */
     async executeWithRetry<T>(
         fn: () => Promise<T>,
-        context?: string
+        context?: string,
+        signal?: AbortSignal
     ): Promise<T> {
         const operationName = context || 'operation'
         let lastError: unknown = null
 
         // Try the initial attempt plus retries
         for (let attempt = 0; attempt <= this.options.maxRetries; attempt++) {
-            try {
-                // If not the first attempt, delay before retrying
-                if (attempt > 0) {
-                    const delayMs = this.calculateDelay(attempt)
-                    this.logger.debug(
-                        `RetryManager: Waiting ${delayMs}ms before retry`,
-                        {
-                            operationName,
-                            attempt,
-                            maxRetries: this.options.maxRetries,
-                        }
-                    )
-                    await this.delay(delayMs)
-                }
+            // If not the first attempt, delay before retrying
+            if (attempt > 0) {
+                const delayMs = this.calculateDelay(attempt)
+                this.logger.debug(
+                    `RetryManager: Waiting ${delayMs}ms before retry`,
+                    {
+                        operationName,
+                        attempt,
+                        maxRetries: this.options.maxRetries,
+                    }
+                )
+                await this.delay(delayMs, signal)
+            }
+            signal?.throwIfAborted()
 
+            try {
                 // Attempt the operation
                 this.logger.debug(`RetryManager: Attempting ${operationName}`, {
                     attempt: attempt + 1,
@@ -94,6 +99,11 @@ export class RetryManager {
                 return result
             } catch (error) {
                 lastError = error
+                if (signal?.aborted) {
+                    // The caller gave up: the error is most likely the
+                    // cancelled request itself, and retrying is pointless.
+                    throw error
+                }
                 if (
                     this.options.shouldRetry &&
                     !this.options.shouldRetry(error)
@@ -107,17 +117,15 @@ export class RetryManager {
                     )
                     throw error
                 }
-                this.logger.warn(
+                // Debug only: the caller logs the call's outcome once.
+                this.logger.debug(
                     `RetryManager: Operation ${operationName} failed on attempt ${attempt + 1}/${this.options.maxRetries + 1}`,
-                    {
-                        error: error instanceof Error ? error.message : error,
-                        stack: error instanceof Error ? error.stack : undefined,
-                    }
+                    { error: error instanceof Error ? error.message : error }
                 )
 
                 // On the last attempt, don't retry
                 if (attempt >= this.options.maxRetries) {
-                    this.logger.error(
+                    this.logger.debug(
                         `RetryManager: Operation ${operationName} failed after ${this.options.maxRetries + 1} attempts`
                     )
                     throw lastError
@@ -155,11 +163,26 @@ export class RetryManager {
     }
 
     /**
-     * Create a delay for the specified milliseconds
+     * Waits for the specified milliseconds, or until the signal aborts
      * @param ms Milliseconds to delay
+     * @param signal Ends the wait early, rejecting with its reason
      * @returns Promise that resolves after the delay
      */
-    private delay(ms: number): Promise<void> {
-        return new Promise((resolve) => setTimeout(resolve, ms))
+    private delay(ms: number, signal?: AbortSignal): Promise<void> {
+        return new Promise((resolve, reject) => {
+            if (signal?.aborted) {
+                reject(signal.reason)
+                return
+            }
+            const onAbort = () => {
+                clearTimeout(timer)
+                reject(signal?.reason)
+            }
+            const timer = setTimeout(() => {
+                signal?.removeEventListener('abort', onAbort)
+                resolve()
+            }, ms)
+            signal?.addEventListener('abort', onAbort, { once: true })
+        })
     }
 }

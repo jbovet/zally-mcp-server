@@ -29,6 +29,18 @@ export interface CircuitBreakerOptions {
     onStateChange?: (state: CircuitBreakerState) => void
 }
 
+/**
+ * Thrown by {@link CircuitBreaker.execute} instead of calling the service
+ * while the circuit is open, or half-open with its one trial call already
+ * in flight.
+ */
+export class CircuitOpenError extends Error {
+    constructor(name: string) {
+        super(`Circuit breaker [${name}] is open`)
+        this.name = 'CircuitOpenError'
+    }
+}
+
 const DEFAULT_OPTIONS: CircuitBreakerOptions = {
     failureThreshold: 5,
     resetTimeout: 30000, // 30 seconds
@@ -45,6 +57,8 @@ export class CircuitBreaker {
     private nextAttempt: number = Date.now()
     private options: CircuitBreakerOptions
     private circuitResetTimeout?: NodeJS.Timeout
+    /** The trial call of the current half-open period, while it runs. */
+    private trial?: symbol
     private logger = getLogger()
 
     /**
@@ -60,31 +74,54 @@ export class CircuitBreaker {
     }
 
     /**
-     * Executes a function with circuit breaker protection
+     * Executes a function with circuit breaker protection.
+     *
+     * While the circuit is half-open, one call at a time goes through as
+     * the trial: the others fail fast, as if the circuit were open, until
+     * the trial closes or reopens it.
      * @param fn The function to execute
      * @param context Optional context name for logging
+     * @param signal Aborted when the caller gives up. A call that fails
+     *   once its signal is aborted says nothing about the service: it
+     *   counts neither as a success nor as a failure, and a cancelled trial
+     *   lets the next call be the trial.
      * @returns The result of the function
-     * @throws Error if the circuit is open or the function throws an error
+     * @throws CircuitOpenError if the circuit is open, or half-open with a
+     *   trial in flight; otherwise whatever the function throws
      */
-    async execute<T>(fn: () => Promise<T>, context?: string): Promise<T> {
+    async execute<T>(
+        fn: () => Promise<T>,
+        context?: string,
+        signal?: AbortSignal
+    ): Promise<T> {
         const operationName = context || 'operation'
+        signal?.throwIfAborted()
 
         // Check if the circuit is open
         if (this.state === CircuitBreakerState.OPEN) {
-            this.logger.debug(`CircuitBreaker [${this.options.name}] is OPEN`, {
-                operationName,
-                nextAttempt: new Date(this.nextAttempt),
-            })
-
             if (Date.now() < this.nextAttempt) {
                 // Circuit is open and reset timeout hasn't elapsed
-                throw new Error(
-                    `Circuit breaker [${this.options.name}] is open`
+                this.logger.debug(
+                    `CircuitBreaker [${this.options.name}] is OPEN`,
+                    { operationName, nextAttempt: new Date(this.nextAttempt) }
                 )
+                throw new CircuitOpenError(this.options.name ?? 'default')
             }
 
             // Time to try a test request - transition to half-open
             this.transitionToState(CircuitBreakerState.HALF_OPEN)
+        }
+
+        let trial: symbol | undefined
+        if (this.state === CircuitBreakerState.HALF_OPEN) {
+            if (this.trial) {
+                this.logger.debug(
+                    `CircuitBreaker [${this.options.name}] is HALF_OPEN with a trial in flight`,
+                    { operationName }
+                )
+                throw new CircuitOpenError(this.options.name ?? 'default')
+            }
+            trial = this.trial = Symbol(operationName)
         }
 
         try {
@@ -93,13 +130,26 @@ export class CircuitBreaker {
             this.recordSuccess()
             return result
         } catch (error) {
-            if (this.options.isFailure && !this.options.isFailure(error)) {
+            if (signal?.aborted) {
+                // The caller gave up: no news about the service.
+                this.logger.debug(
+                    `CircuitBreaker [${this.options.name}] operation cancelled`,
+                    { operationName, state: this.state }
+                )
+            } else if (
+                this.options.isFailure &&
+                !this.options.isFailure(error)
+            ) {
                 // The service answered, it just refused this request.
                 this.recordSuccess()
             } else {
                 this.recordFailure(operationName, error)
             }
             throw error
+        } finally {
+            if (trial && this.trial === trial) {
+                this.trial = undefined
+            }
         }
     }
 
@@ -123,7 +173,7 @@ export class CircuitBreaker {
     private recordFailure(operationName: string, error: unknown): void {
         this.failureCount++
 
-        this.logger.warn(
+        this.logger.debug(
             `CircuitBreaker [${this.options.name}] operation failed`,
             {
                 operationName,
@@ -151,6 +201,9 @@ export class CircuitBreaker {
 
         const oldState = this.state
         this.state = newState
+        // A trial belongs to one half-open period: a call still running
+        // from an earlier one must not hold back the next period's trial.
+        this.trial = undefined
 
         this.logger.info(
             `CircuitBreaker [${this.options.name}] state changed: ${oldState} -> ${newState}`

@@ -53,4 +53,64 @@ describe('RetryManager', () => {
         expect(fn).toHaveBeenCalledTimes(1)
         expect(shouldRetry).toHaveBeenCalledWith(permanent)
     })
+
+    describe('once the signal aborts', () => {
+        afterEach(() => jest.useRealTimers())
+
+        it('makes no attempt for a caller that already gave up', async () => {
+            const fn = jest.fn().mockResolvedValue('ok')
+            const reason = new Error('gone')
+
+            await expect(
+                new RetryManager(fast).executeWithRetry(
+                    fn,
+                    'op',
+                    AbortSignal.abort(reason)
+                )
+            ).rejects.toBe(reason)
+            expect(fn).not.toHaveBeenCalled()
+        })
+
+        it('does not retry an attempt that failed after the abort', async () => {
+            const caller = new AbortController()
+            const fn = jest.fn().mockImplementation(async () => {
+                caller.abort()
+                throw new Error('canceled')
+            })
+
+            await expect(
+                new RetryManager({ ...fast, maxRetries: 3 }).executeWithRetry(
+                    fn,
+                    'op',
+                    caller.signal
+                )
+            ).rejects.toThrow('canceled')
+            expect(fn).toHaveBeenCalledTimes(1)
+        })
+
+        it('ends the backoff wait at once, without another attempt', async () => {
+            jest.useFakeTimers()
+            const caller = new AbortController()
+            const fn = jest.fn().mockRejectedValue(new Error('503'))
+            const retry = new RetryManager({
+                maxRetries: 3,
+                initialDelayMs: 60_000,
+                maxDelayMs: 60_000,
+                jitter: false,
+            })
+
+            const call = retry
+                .executeWithRetry(fn, 'op', caller.signal)
+                .catch((error: unknown) => error)
+            await jest.advanceTimersByTimeAsync(1000) // waiting for the retry
+            expect(fn).toHaveBeenCalledTimes(1)
+            const reason = new Error('client disconnected')
+            caller.abort(reason)
+
+            await expect(call).resolves.toBe(reason)
+            expect(jest.getTimerCount()).toBe(0)
+            await jest.advanceTimersByTimeAsync(300_000)
+            expect(fn).toHaveBeenCalledTimes(1)
+        })
+    })
 })

@@ -46,7 +46,7 @@ const errorCounter = new client.Counter({
 // MCP Tool invocation metrics
 const mcpToolInvocationCounter = new client.Counter({
     name: 'mcp_tool_invocations_total',
-    help: 'Total number of MCP tool invocations, by outcome: success, rejected (the request was refused, e.g. an invalid specification) or failure (the server or the API linter failed)',
+    help: 'Total number of MCP tool invocations, by outcome: success, rejected (the request was refused, e.g. an invalid specification), failure (the server or the API linter failed) or cancelled (the client gave up, or the server aborted it on shutdown)',
     labelNames: ['tool', 'status'],
 })
 
@@ -99,10 +99,12 @@ export type RejectionReason = 'invalid_host' | 'invalid_origin' | 'rate_limit'
 
 /**
  * How a request ended: it succeeded, it was refused (an invalid
- * specification, a 4xx from the API linter) or it failed (the API linter is
- * unreachable or erroring, the circuit is open, or a bug).
+ * specification, a 4xx from the API linter), it failed (the API linter is
+ * unreachable or erroring, the circuit is open, or a bug) or it was
+ * cancelled (the MCP client disconnected or cancelled the request, or the
+ * server aborted it on shutdown: no verdict on the API linter).
  */
-export type Outcome = 'success' | 'rejected' | 'failure'
+export type Outcome = 'success' | 'rejected' | 'failure' | 'cancelled'
 
 // Calls to the API linter (Zally): the dependency every tool relies on.
 const apiLinterRequestDuration = new client.Histogram({
