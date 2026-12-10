@@ -120,7 +120,7 @@ export class CircuitBreaker {
      * @param operationName Name of the operation that failed
      * @param error The error that occurred
      */
-    private recordFailure(operationName: string, error: any): void {
+    private recordFailure(operationName: string, error: unknown): void {
         this.failureCount++
 
         this.logger.warn(

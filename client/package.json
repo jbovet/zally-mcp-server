@@ -12,7 +12,7 @@
     "scripts": {
         "build": "rm -rf dist && tsc -p tsconfig.build.json",
         "test": "jest src --coverage --colors --detectOpenHandles --silent",
-        "lint": "eslint src --ext .ts",
+        "lint": "eslint .",
         "format": "prettier --write \"src/**/*.ts\"",
         "prepare": "npm run build",
         "example": "ts-node examples/example.ts"
@@ -32,11 +32,11 @@
         "type": "git",
         "url": "git@github.com:jbovet/zally-mcp-server.git"
     },
-    "dependencies": {},
     "peerDependencies": {
         "@modelcontextprotocol/client": "^2.5.0"
     },
     "devDependencies": {
+        "@eslint/js": "9.27.0",
         "@modelcontextprotocol/client": "2.5.0",
         "@modelcontextprotocol/server": "2.5.0",
         "@types/jest": "29.5.14",

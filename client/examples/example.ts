@@ -51,7 +51,7 @@ async function main() {
             console.log(
                 `Loaded API specification (${apiSpec.length} characters)`
             )
-        } catch (error) {
+        } catch {
             console.log(
                 'Sample API specification file not found, using a minimal example instead'
             )

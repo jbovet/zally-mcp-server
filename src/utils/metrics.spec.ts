@@ -38,10 +38,9 @@ jest.mock('prom-client', () => {
 })
 
 describe('Metrics', () => {
-    let mockCounter: any
-    let mockGauge: any
-    let mockHistogram: any
-    let mockRegistry: any
+    let mockCounter: Record<string, jest.Mock>
+    let mockHistogram: Record<string, jest.Mock>
+    let mockRegistry: Record<string, jest.Mock>
 
     beforeEach(() => {
         // Reset all mocks before each test
@@ -49,7 +48,6 @@ describe('Metrics', () => {
 
         // Get references to the mock instances
         mockCounter = new (client.Counter as jest.Mock)()
-        mockGauge = new (client.Gauge as jest.Mock)()
         mockHistogram = new (client.Histogram as jest.Mock)()
         mockRegistry = new (client.Registry as unknown as jest.Mock)()
     })

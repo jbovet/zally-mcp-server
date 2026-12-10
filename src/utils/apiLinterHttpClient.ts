@@ -28,6 +28,29 @@ export interface ApiLinterClientOptions {
     logger?: AppLogger
 }
 
+/** A rule as Zally's `/supported-rules` returns it. */
+interface ZallyRule extends Omit<Rule, 'isActive'> {
+    is_active: boolean
+}
+
+/** A violation as Zally's `/api-violations` returns it; any field may be missing. */
+interface ZallyViolation {
+    title?: string
+    description?: string
+    violation_type?: string
+    rule_link?: string
+    paths?: string[]
+    start_line?: number
+    end_line?: number
+}
+
+/** Body of Zally's `/api-violations` response. */
+interface ZallyViolationsResponse {
+    external_id?: string
+    message?: string
+    violations?: ZallyViolation[]
+}
+
 /**
  * Client for making HTTP requests to the ApiLinterServer API.
  * Handles authentication, error handling, and response parsing.
@@ -93,7 +116,7 @@ export class ApiLinterHTTPClient {
                 Array.isArray(response.data.rules)
             ) {
                 // Access the rules array properly
-                rules = response.data.rules.map((rule: any) => ({
+                rules = response.data.rules.map((rule: ZallyRule) => ({
                     ...rule,
                     isActive: rule.is_active,
                 }))
@@ -231,7 +254,9 @@ export class ApiLinterHTTPClient {
      * @param data - The raw response data from the API
      * @returns A structured LinterResult object
      */
-    private transformValidationResponse(data: any): LinterResult {
+    private transformValidationResponse(
+        data: ZallyViolationsResponse
+    ): LinterResult {
         // Initialize violations array
         const violations: Violation[] = []
 
@@ -241,7 +266,7 @@ export class ApiLinterHTTPClient {
         // Check if data contains violations
         if (data && Array.isArray(data.violations)) {
             // Transform each violation
-            data.violations.forEach((violation: any) => {
+            data.violations.forEach((violation: ZallyViolation) => {
                 const transformedViolation: Violation = {
                     title: violation.title || 'Unnamed Violation',
                     description: violation.description || '',

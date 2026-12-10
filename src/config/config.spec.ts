@@ -65,6 +65,9 @@ describe('config', () => {
         try {
             let loaded!: typeof import('./config').config
             jest.isolateModules(() => {
+                // isolateModules needs a synchronous require: a fresh module
+                // instance reads the environment set above
+                // eslint-disable-next-line @typescript-eslint/no-require-imports
                 loaded = require('./config').config
             })
             return loaded

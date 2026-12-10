@@ -18,6 +18,7 @@
         "build": "tsc && chmod 755 target/server.js target/stdio.js",
         "start": "node target/server.js",
         "test": "jest src --coverage --colors --detectOpenHandles --silent",
+        "lint": "eslint .",
         "dev": "npm run build && node target/server.js",
         "stdio": "node target/stdio.js",
         "docs": "ts-node src/docs/generate.ts"
@@ -40,6 +41,7 @@
         "zod": "4.6.7"
     },
     "devDependencies": {
+        "@eslint/js": "9.33.0",
         "@modelcontextprotocol/client": "2.5.0",
         "@opentelemetry/context-async-hooks": "3.1.2",
         "@opentelemetry/core": "3.1.2",
