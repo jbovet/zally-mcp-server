@@ -1,6 +1,6 @@
 // First: OpenTelemetry must patch http and express before they load.
 import './instrument'
-import { config } from './config/config'
+import { loadConfigOrExit } from './config/config'
 import { HealthCheckService } from './services/healthCheckService'
 import { LoggerService, getLogger } from './utils/logger'
 import { Metrics } from './utils/metrics'
@@ -9,6 +9,7 @@ import { createServices } from './bootstrap'
 import { isTelemetryStarted, shutdownTelemetry } from './telemetry'
 
 async function main() {
+    const config = loadConfigOrExit()
     try {
         // Initialize the logger (now configured for stdout)
         LoggerService.initialize(config)

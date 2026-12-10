@@ -12,11 +12,12 @@
 import './utils/stderrConsole'
 import './instrument'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
-import { config } from './config/config'
+import { loadConfigOrExit } from './config/config'
 import { createServices } from './bootstrap'
 import { LoggerService, getLogger } from './utils/logger'
 import { isTelemetryStarted, shutdownTelemetry } from './telemetry'
 
+const config = loadConfigOrExit()
 LoggerService.initialize(config, { stderr: true })
 const logger = getLogger()
 

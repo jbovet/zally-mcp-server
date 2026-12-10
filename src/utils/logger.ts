@@ -40,6 +40,24 @@ export function formatMeta(meta: Record<string, unknown>): string {
 }
 
 /**
+ * Turns an error into a plain object JSON can represent: its own fields plus
+ * `name`, `message`, `stack` and `cause`, which are not enumerable and would
+ * otherwise be lost (`"error":{}`).
+ */
+export function serializeError(error: Error): Record<string, unknown> {
+    const serialized: Record<string, unknown> = {
+        name: error.name,
+        message: error.message,
+        stack: error.stack,
+    }
+    Object.assign(serialized, error)
+    if (error.cause !== undefined) {
+        serialized.cause = error.cause
+    }
+    return serialized
+}
+
+/**
  * Adds `trace_id` and `span_id` of the active span, if any, so log lines can
  * be matched with their trace.
  */
@@ -68,6 +86,45 @@ const buildConsoleFormat = (colors: boolean) =>
 /** Colorized console format, used outside production. */
 export const consoleLogFormat = buildConsoleFormat(true)
 
+const json = winston.format.json()
+
+/**
+ * `winston.format.json()`, but errors at any depth of the metadata
+ * (`logger.error('...', { error })`), and the causes and fields of those
+ * errors, go through {@link serializeError}. JSON alone keeps only their
+ * enumerable fields: `"error":{}` for a plain Error.
+ */
+export const jsonWithErrorsFormat = winston.format((info) => {
+    // One object per error and entry, so the stringifier still detects
+    // circular references that go through an error
+    const serialized = new Map<Error, Record<string, unknown>>()
+    const replacer = (_key: string, value: unknown): unknown => {
+        if (value instanceof Error) {
+            let plain = serialized.get(value)
+            if (!plain) {
+                plain = serializeError(value)
+                serialized.set(value, plain)
+            }
+            return plain
+        }
+        // What logform's own replacer does: JSON has no BigInt
+        return typeof value === 'bigint' ? value.toString() : value
+    }
+    return json.transform(info, { replacer })
+})
+
+/**
+ * Structured JSON format, used in production. Errors keep their message and
+ * stack whether they are logged directly or inside metadata.
+ */
+export const jsonLogFormat = winston.format.combine(
+    traceContextFormat(),
+    winston.format.timestamp(),
+    winston.format.errors({ stack: true }),
+    winston.format.splat(),
+    jsonWithErrorsFormat()
+)
+
 export interface LoggerOptions {
     /**
      * Write every level to stderr, without colors. Required with the stdio
@@ -84,15 +141,6 @@ export interface LoggerOptions {
  * @returns A configured logger instance
  */
 export function createLogger(config: Config, options: LoggerOptions = {}) {
-    // Define the log format for structured JSON logging
-    const jsonLogFormat = winston.format.combine(
-        traceContextFormat(),
-        winston.format.timestamp(),
-        winston.format.errors({ stack: true }),
-        winston.format.splat(),
-        winston.format.json()
-    )
-
     // Choose format based on environment
     const logFormat =
         config.environment === 'production'
