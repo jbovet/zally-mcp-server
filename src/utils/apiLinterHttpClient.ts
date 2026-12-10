@@ -8,7 +8,7 @@ import {
     ApiLinterServerApiError,
     ApiLinterServerAuthError,
     ApiLinterServerNetworkError,
-    ApLinterServerError,
+    ApiLinterServerError,
     InvalidSpecificationError,
     isUpstreamFailure,
 } from './errors'
@@ -184,7 +184,7 @@ export class ApiLinterHTTPClient {
      * can exceed, and probing must not change the circuit that protects the
      * tools.
      * @param timeoutMs - Timeout of the request, in ms
-     * @throws ApLinterServerError when Zally does not answer with a 2xx
+     * @throws ApiLinterServerError when Zally does not answer with a 2xx
      */
     async checkAvailability(timeoutMs: number): Promise<void> {
         await this.execute(
@@ -347,8 +347,8 @@ export class ApiLinterHTTPClient {
     private toApiLinterError(
         error: unknown,
         operation: string
-    ): ApLinterServerError {
-        if (error instanceof ApLinterServerError) {
+    ): ApiLinterServerError {
+        if (error instanceof ApiLinterServerError) {
             return error
         }
         if (error instanceof AxiosError) {

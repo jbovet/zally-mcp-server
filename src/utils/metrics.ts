@@ -22,7 +22,7 @@ client.collectDefaultMetrics({ register })
 const DURATION_BUCKETS = [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]
 
 // HTTP request duration metric
-const httpRequestDurationMicroseconds = new client.Histogram({
+const httpRequestDurationSeconds = new client.Histogram({
     name: 'http_request_duration_seconds',
     help: 'Duration of HTTP requests in seconds',
     labelNames: ['method', 'route', 'status_code'],
@@ -51,7 +51,7 @@ const mcpToolInvocationCounter = new client.Counter({
 })
 
 // MCP Tool duration metric
-const mcpToolDurationMicroseconds = new client.Histogram({
+const mcpToolDurationSeconds = new client.Histogram({
     name: 'mcp_tool_duration_seconds',
     help: 'Duration of MCP tool executions in seconds',
     labelNames: ['tool', 'status'],
@@ -131,11 +131,11 @@ const circuitStateLabel = (state: CircuitBreakerState) => state.toLowerCase()
 
 // Register metrics
 register.registerMetric(mcpRejectedRequestCounter)
-register.registerMetric(httpRequestDurationMicroseconds)
+register.registerMetric(httpRequestDurationSeconds)
 register.registerMetric(httpRequestCounter)
 register.registerMetric(errorCounter)
 register.registerMetric(mcpToolInvocationCounter)
-register.registerMetric(mcpToolDurationMicroseconds)
+register.registerMetric(mcpToolDurationSeconds)
 register.registerMetric(mcpRequestCounter)
 register.registerMetric(mcpRequestsInFlight)
 register.registerMetric(apiLinterRequestDuration)
@@ -216,7 +216,7 @@ export const Metrics = {
         durationMs: number
     ) => {
         httpRequestCounter.inc({ method, route, status_code: statusCode })
-        httpRequestDurationMicroseconds.observe(
+        httpRequestDurationSeconds.observe(
             { method, route, status_code: statusCode },
             durationMs / 1000 // Convert to seconds
         )
@@ -230,7 +230,7 @@ export const Metrics = {
     /** Records one MCP tool call and how it ended. */
     recordMcpTool: (tool: string, status: Outcome, durationMs: number) => {
         mcpToolInvocationCounter.inc({ tool, status })
-        mcpToolDurationMicroseconds.observe(
+        mcpToolDurationSeconds.observe(
             { tool, status },
             durationMs / 1000 // Convert to seconds
         )
