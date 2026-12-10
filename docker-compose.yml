@@ -36,10 +36,22 @@ services:
     # Grafana: http://localhost:3001 (Explore > Tempo, service zally-mcp-server)
     otel-lgtm:
         image: grafana/otel-lgtm:0.42.0
+        environment:
+            # Also forward every trace to Jaeger (OTLP HTTP)
+            - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318
         ports:
             - '3001:3000' # Grafana (3000 is taken by mcp-server)
             - '4317:4317' # OTLP gRPC
             - '4318:4318' # OTLP HTTP, also for `npm run dev` on the host
+        depends_on:
+            jaeger:
+                condition: service_started
+    # Jaeger, a second trace backend: otel-lgtm forwards the traces it receives.
+    # UI: http://localhost:16686 (service zally-mcp-server).
+    jaeger:
+        image: jaegertracing/jaeger:2.23.0
+        ports:
+            - '16686:16686' # Jaeger UI
     mcp-server:
         build:
             context: .
