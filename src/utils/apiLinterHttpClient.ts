@@ -8,6 +8,9 @@ import {
     ApiLinterServerApiError,
     ApiLinterServerAuthError,
     ApiLinterServerNetworkError,
+    ApLinterServerError,
+    InvalidSpecificationError,
+    isUpstreamFailure,
 } from './errors'
 import axios, { AxiosError, AxiosRequestConfig } from 'axios'
 import { AppLogger } from './logger'
@@ -46,8 +49,16 @@ export class ApiLinterHTTPClient {
         options: Partial<ApiLinterClientOptions> = {}
     ) {
         this.apiLinterUrl = apiLinterUrl
-        this.retryManager = new RetryManager(options.retryOptions)
-        this.circuitBreaker = new CircuitBreaker(options.circuitBreakerOptions)
+        // Only failures of Zally itself are retried and can open the circuit:
+        // an invalid specification or a 4xx would fail the same way again.
+        this.retryManager = new RetryManager({
+            ...options.retryOptions,
+            shouldRetry: isUpstreamFailure,
+        })
+        this.circuitBreaker = new CircuitBreaker({
+            ...options.circuitBreakerOptions,
+            isFailure: isUpstreamFailure,
+        })
         this.requestConfig = {
             timeout: options.timeout || 10000, // 10 seconds default timeout
         }
@@ -165,15 +176,32 @@ export class ApiLinterHTTPClient {
                 try {
                     return await this.circuitBreaker.execute(
                         () =>
-                            this.retryManager.executeWithRetry(() => {
+                            this.retryManager.executeWithRetry(async () => {
                                 attempts++
-                                return request()
+                                try {
+                                    return await request()
+                                } catch (error) {
+                                    throw this.toApiLinterError(
+                                        error,
+                                        description
+                                    )
+                                }
                             }, operation),
                         operation
                     )
                 } catch (error) {
-                    this.logger?.error(`Error ${description}`, { error })
-                    this.handleError(error, description)
+                    const apiLinterError = this.toApiLinterError(
+                        error,
+                        description
+                    )
+                    if (isUpstreamFailure(apiLinterError)) {
+                        this.logger?.error(`Error ${description}`, { error })
+                    } else {
+                        this.logger?.warn(`Request rejected ${description}`, {
+                            error: apiLinterError.message,
+                        })
+                    }
+                    throw apiLinterError
                 } finally {
                     span?.setAttribute('apilinter.attempts', attempts)
                 }
@@ -234,27 +262,51 @@ export class ApiLinterHTTPClient {
     }
 
     /**
-     * Handle errors thrown during API operations and convert to appropriate error types
-     * @param error The caught error
-     * @param operation Description of the operation being performed
-     * @throws Appropriate ApiLinter error
+     * Converts an error from a Zally request, or from the circuit breaker,
+     * into an ApiLinter error. ApiLinter errors pass through unchanged.
+     * @param error - The caught error
+     * @param operation - What the request does, for the message
      */
-    private handleError(error: unknown, operation: string): never {
+    private toApiLinterError(
+        error: unknown,
+        operation: string
+    ): ApLinterServerError {
+        if (error instanceof ApLinterServerError) {
+            return error
+        }
         if (error instanceof AxiosError) {
             const status = error.response?.status
+            if (status === undefined) {
+                // No response: refused, reset, timed out, DNS...
+                return new ApiLinterServerNetworkError(
+                    `Network error when ${operation}: ${error.code ?? error.message}`
+                )
+            }
+            const syntaxError = zallySyntaxErrorLocation(
+                status,
+                error.response?.data
+            )
+            if (syntaxError) {
+                return new InvalidSpecificationError(
+                    `Invalid specification syntax when ${operation}`,
+                    status,
+                    syntaxError.line,
+                    syntaxError.column
+                )
+            }
             if (status === 401) {
-                throw new ApiLinterServerAuthError(
+                return new ApiLinterServerAuthError(
                     `Authentication failed when ${operation}`,
                     status
                 )
             }
             if (status === 400) {
-                throw new ApiLinterServerApiError(
+                return new ApiLinterServerApiError(
                     `Invalid format: ${error.message}`,
                     status
                 )
             }
-            throw new ApiLinterServerApiError(
+            return new ApiLinterServerApiError(
                 `Request failed when ${operation}: ${error.message}`,
                 status
             )
@@ -265,13 +317,36 @@ export class ApiLinterHTTPClient {
             error instanceof Error &&
             error.message.includes('Circuit breaker')
         ) {
-            throw new ApiLinterServerNetworkError(
+            return new ApiLinterServerNetworkError(
                 `Service unavailable when ${operation}: ${error.message}`
             )
         }
 
-        throw new ApiLinterServerNetworkError(
+        return new ApiLinterServerNetworkError(
             `Network error when ${operation}: ${error}`
         )
     }
+}
+
+/** SnakeYAML's position marks in Zally error details: `in 'reader', line 2, column 3`. */
+const YAML_MARK = /in 'reader', line (\d+), column (\d+)/g
+
+/**
+ * Where the YAML/JSON syntax error is, when a Zally response reports one.
+ * Zally answers a specification its YAML parser (SnakeYAML) cannot read
+ * with a 500 problem whose `detail` carries the parser's position marks;
+ * the last mark is where parsing failed. Anything else gives undefined, so
+ * a change in Zally's format falls back to treating the 500 as a failure.
+ */
+export function zallySyntaxErrorLocation(
+    status: number,
+    body: unknown
+): { line: number; column: number } | undefined {
+    const detail = (body as { detail?: unknown } | undefined)?.detail
+    if (status !== 500 || typeof detail !== 'string') {
+        return undefined
+    }
+    const marks = [...detail.matchAll(YAML_MARK)]
+    const last = marks[marks.length - 1]
+    return last ? { line: Number(last[1]), column: Number(last[2]) } : undefined
 }

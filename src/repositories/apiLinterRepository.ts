@@ -1,6 +1,7 @@
 import { LinterResult, Rule } from '../models/apiLinter'
 import { ApiLinterHTTPClient } from '../utils/apiLinterHttpClient'
 import { getLogger } from '../utils/logger'
+import { isUpstreamFailure } from '../utils/errors'
 
 /**
  * Repository that handles data access to the ApiLinterServer API.
@@ -78,14 +79,18 @@ export class ApiLinterRepository {
 
             return result
         } catch (error) {
-            this.logger.error(
-                'Error validating specification with API Linter server',
-                {
-                    error,
-                    ignoreRuleIdsCount: ignoreRuleIds?.length,
-                    stack: error instanceof Error ? error.stack : undefined,
-                }
-            )
+            // Rejected requests (e.g. an invalid specification) are the
+            // client's: the HTTP client already logged them as warnings.
+            if (isUpstreamFailure(error)) {
+                this.logger.error(
+                    'Error validating specification with API Linter server',
+                    {
+                        error,
+                        ignoreRuleIdsCount: ignoreRuleIds?.length,
+                        stack: error instanceof Error ? error.stack : undefined,
+                    }
+                )
+            }
             throw error
         }
     }

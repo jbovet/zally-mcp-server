@@ -2,6 +2,10 @@ import { ApiLinterService } from './apiLinterService'
 import { ApiLinterRepository } from '../repositories/apiLinterRepository'
 import { AppLogger } from '../utils/logger'
 import { Rule } from '../models/apiLinter'
+import {
+    ApiLinterServerNetworkError,
+    InvalidSpecificationError,
+} from '../utils/errors'
 
 const rule = (code: string): Rule => ({
     code,
@@ -100,5 +104,44 @@ describe('ApiLinterService.getCachedLintingRules', () => {
         await linter.getLintingRules()
 
         expect(getRules).toHaveBeenCalledTimes(2)
+    })
+})
+
+describe('ApiLinterService validation errors', () => {
+    const logger = {
+        info: jest.fn(),
+        debug: jest.fn(),
+        error: jest.fn(),
+    }
+    const validateSpecification = jest.fn()
+    const service = new ApiLinterService(
+        { validateSpecification } as unknown as ApiLinterRepository,
+        logger as unknown as AppLogger
+    )
+
+    beforeEach(() => jest.clearAllMocks())
+
+    it('does not log an invalid specification as an error', async () => {
+        const invalid = new InvalidSpecificationError('syntax', 500, 1, 5)
+        validateSpecification.mockRejectedValue(invalid)
+
+        await expect(service.validateSpecification('a: b: c')).rejects.toBe(
+            invalid
+        )
+        expect(logger.error).not.toHaveBeenCalled()
+    })
+
+    it('logs failures of the API linter as errors', async () => {
+        validateSpecification.mockRejectedValue(
+            new ApiLinterServerNetworkError('ECONNREFUSED')
+        )
+
+        await expect(
+            service.validateSpecification('openapi: 3.0.0')
+        ).rejects.toThrow('ECONNREFUSED')
+        expect(logger.error).toHaveBeenCalledWith(
+            'Error validating API specification',
+            expect.anything()
+        )
     })
 })

@@ -1,10 +1,14 @@
 import axios, { AxiosError, AxiosResponse } from 'axios'
 import { SpanStatusCode } from '@opentelemetry/api'
-import { ApiLinterHTTPClient } from './apiLinterHttpClient'
+import {
+    ApiLinterHTTPClient,
+    zallySyntaxErrorLocation,
+} from './apiLinterHttpClient'
 import {
     ApiLinterServerApiError,
     ApiLinterServerAuthError,
     ApiLinterServerNetworkError,
+    InvalidSpecificationError,
 } from './errors'
 import { tracer } from './tracing'
 import { startTestTracing, TestTracing } from '../testing/tracing'
@@ -36,6 +40,24 @@ const newClient = () =>
         timeout: 1000,
         retryOptions: { maxRetries: 0 },
     })
+
+/** Zally's answer to a specification its YAML parser cannot read (captured from Zally). */
+const ZALLY_YAML_ERROR = {
+    title: 'Internal Server Error',
+    status: 500,
+    detail:
+        "while parsing a flow sequence\n in 'reader', line 1, column 10:\n    openapi: [3.0.0\n             ^\n" +
+        "expected ',' or ']', but got :\n in 'reader', line 2, column 3:\n      : broken: {\n      ^\n",
+}
+
+const httpError = (status: number, data?: unknown) =>
+    new AxiosError(
+        `Request failed with status code ${status}`,
+        'ERR_BAD_RESPONSE',
+        undefined,
+        undefined,
+        { status, data } as AxiosResponse
+    )
 
 describe('ApiLinterHTTPClient.listRules', () => {
     const client = newClient()
@@ -108,15 +130,6 @@ describe('ApiLinterHTTPClient.validateSpec', () => {
 })
 
 describe('ApiLinterHTTPClient errors', () => {
-    const httpError = (status: number) =>
-        new AxiosError(
-            `Request failed with status code ${status}`,
-            'ERR_BAD_RESPONSE',
-            undefined,
-            undefined,
-            { status } as AxiosResponse
-        )
-
     beforeEach(() => mockedPost.mockReset())
 
     it.each([
@@ -143,6 +156,97 @@ describe('ApiLinterHTTPClient errors', () => {
         await expect(newClient().validateSpec('{}')).rejects.toBeInstanceOf(
             ApiLinterServerNetworkError
         )
+    })
+})
+
+describe('zallySyntaxErrorLocation', () => {
+    it('finds where the YAML parser failed (the last mark)', () => {
+        expect(zallySyntaxErrorLocation(500, ZALLY_YAML_ERROR)).toEqual({
+            line: 2,
+            column: 3,
+        })
+    })
+
+    it.each([
+        ['another status', 502, ZALLY_YAML_ERROR],
+        ['a 500 without parser marks', 500, { detail: 'NullPointerException' }],
+        ['a 500 without detail', 500, 'Internal Server Error'],
+        ['no body', 500, undefined],
+    ])('ignores %s', (_case, status, body) => {
+        expect(zallySyntaxErrorLocation(status, body)).toBeUndefined()
+    })
+})
+
+describe('ApiLinterHTTPClient failures and rejected requests', () => {
+    const client = (failureThreshold = 2) =>
+        new ApiLinterHTTPClient('http://zally.test', {
+            retryOptions: { maxRetries: 3, initialDelayMs: 1, jitter: false },
+            circuitBreakerOptions: { failureThreshold },
+        })
+
+    beforeEach(() => mockedPost.mockReset())
+
+    it('reports a specification Zally cannot parse as invalid, without retrying', async () => {
+        mockedPost.mockRejectedValue(httpError(500, ZALLY_YAML_ERROR))
+
+        const error = await client()
+            .validateSpec('openapi: [3.0.0')
+            .catch((e: unknown) => e)
+
+        expect(error).toBeInstanceOf(InvalidSpecificationError)
+        expect(error).toMatchObject({ line: 2, column: 3 })
+        expect(mockedPost).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not open the circuit for invalid specifications or 4xx', async () => {
+        const zally = client(2)
+        mockedPost.mockRejectedValueOnce(httpError(500, ZALLY_YAML_ERROR))
+        mockedPost.mockRejectedValueOnce(httpError(500, ZALLY_YAML_ERROR))
+        mockedPost.mockRejectedValueOnce(httpError(400))
+        mockedPost.mockRejectedValueOnce(httpError(422))
+        for (let i = 0; i < 4; i++) {
+            await zally.validateSpec('x').catch(() => undefined)
+        }
+        mockedPost.mockResolvedValue({ data: { violations: [] } })
+
+        await expect(zally.validateSpec('{}')).resolves.toMatchObject({
+            violations: [],
+        })
+        expect(mockedPost).toHaveBeenCalledTimes(5)
+    })
+
+    it('retries other 5xx and counts them towards opening the circuit', async () => {
+        const zally = client(1)
+        mockedPost.mockRejectedValue(httpError(503))
+
+        await expect(zally.validateSpec('{}')).rejects.toMatchObject({
+            statusCode: 503,
+        })
+        expect(mockedPost).toHaveBeenCalledTimes(4)
+        await expect(zally.validateSpec('{}')).rejects.toThrow(
+            /Service unavailable .* is open/
+        )
+        expect(mockedPost).toHaveBeenCalledTimes(4)
+    })
+
+    it('reports a request that got no response as a network error', async () => {
+        // What axios really throws when Zally is down: no response.
+        mockedPost.mockRejectedValue(
+            new AxiosError(
+                'connect ECONNREFUSED 127.0.0.1:8000',
+                'ECONNREFUSED'
+            )
+        )
+
+        const error = await client()
+            .validateSpec('{}')
+            .catch((e: unknown) => e as Error)
+
+        expect(error).toBeInstanceOf(ApiLinterServerNetworkError)
+        expect(error.message).toBe(
+            'Network error when validating specification: ECONNREFUSED'
+        )
+        expect(mockedPost).toHaveBeenCalledTimes(4)
     })
 })
 
@@ -212,6 +316,21 @@ describe('ApiLinterHTTPClient tracing', () => {
                 'error.type': 'ApiLinterServerNetworkError',
             },
             status: { code: SpanStatusCode.ERROR },
+        })
+    })
+
+    it('records an invalid specification as one rejected attempt', async () => {
+        mockedPost.mockReset()
+        mockedPost.mockRejectedValue(httpError(500, ZALLY_YAML_ERROR))
+
+        await traced(() => newClient().validateSpec('x')).catch(() => undefined)
+
+        expect(clientSpan()).toMatchObject({
+            name: 'apilinter.validateSpec',
+            attributes: {
+                'apilinter.attempts': 1,
+                'error.type': 'InvalidSpecificationError',
+            },
         })
     })
 

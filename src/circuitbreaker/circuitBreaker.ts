@@ -13,12 +13,18 @@ export enum CircuitBreakerState {
  * Configuration options for CircuitBreaker
  */
 export interface CircuitBreakerOptions {
-    // How many failures before opening the circuit
+    // How many consecutive failures open the circuit
     failureThreshold: number
     // How long to wait (milliseconds) before allowing a trial request
     resetTimeout: number
     // Optional name for logging
     name?: string
+    /**
+     * Whether an error is a failure of the protected service. Errors for
+     * which it returns false (e.g. the service rejecting a bad request) pass
+     * through and count as the service answering. Default: every error.
+     */
+    isFailure?: (error: unknown) => boolean
 }
 
 const DEFAULT_OPTIONS: CircuitBreakerOptions = {
@@ -82,17 +88,28 @@ export class CircuitBreaker {
         try {
             // Execute the function
             const result = await fn()
-
-            // Success - reset the circuit if it was half-open
-            if (this.state === CircuitBreakerState.HALF_OPEN) {
-                this.reset()
-            }
-
+            this.recordSuccess()
             return result
         } catch (error) {
-            // Handle failure
-            this.recordFailure(operationName, error)
+            if (this.options.isFailure && !this.options.isFailure(error)) {
+                // The service answered, it just refused this request.
+                this.recordSuccess()
+            } else {
+                this.recordFailure(operationName, error)
+            }
             throw error
+        }
+    }
+
+    /**
+     * Records that the service answered: closes a half-open circuit, and
+     * restarts the count, so only consecutive failures open the circuit.
+     */
+    private recordSuccess(): void {
+        if (this.state === CircuitBreakerState.HALF_OPEN) {
+            this.reset()
+        } else {
+            this.failureCount = 0
         }
     }
 

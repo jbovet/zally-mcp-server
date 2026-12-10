@@ -1,6 +1,7 @@
 import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { ApiLinterRepository } from '../repositories/apiLinterRepository'
 import { AppLogger } from '../utils/logger'
+import { isUpstreamFailure } from '../utils/errors'
 
 export interface ApiLinterServiceOptions {
     /**
@@ -74,10 +75,12 @@ export class ApiLinterService {
 
             return result
         } catch (error) {
-            this.logger.error('Error validating API specification', {
-                error,
-                stack: error instanceof Error ? error.stack : undefined,
-            })
+            if (isUpstreamFailure(error)) {
+                this.logger.error('Error validating API specification', {
+                    error,
+                    stack: error instanceof Error ? error.stack : undefined,
+                })
+            }
             throw error
         }
     }
@@ -122,11 +125,13 @@ export class ApiLinterService {
 
             return result
         } catch (error) {
-            this.logger.error('Error validating API specification', {
-                error,
-                ignoredRuleCount: ignoreRuleIds.length,
-                stack: error instanceof Error ? error.stack : undefined,
-            })
+            if (isUpstreamFailure(error)) {
+                this.logger.error('Error validating API specification', {
+                    error,
+                    ignoredRuleCount: ignoreRuleIds.length,
+                    stack: error instanceof Error ? error.stack : undefined,
+                })
+            }
             throw error
         }
     }

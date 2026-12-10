@@ -73,6 +73,50 @@ export class ApiLinterServerNetworkError extends ApLinterServerError {
  * Upstream statuses meaning the linter rejected the request itself (for
  * example an unparsable specification), as opposed to being unavailable.
  */
+/**
+ * The API linter could not parse the specification: a YAML or JSON syntax
+ * error in the client's input. Zally reports these as a 500, but they are
+ * the client's to fix, so they are neither retried nor counted as a failure
+ * of the API linter.
+ */
+export class InvalidSpecificationError extends ApiLinterServerApiError {
+    /**
+     * @param line - 1-based line of the syntax error, when known
+     * @param column - 1-based column of the syntax error, when known
+     */
+    constructor(
+        message: string,
+        statusCode?: number,
+        readonly line?: number,
+        readonly column?: number
+    ) {
+        super(message, statusCode)
+        this.name = 'InvalidSpecificationError'
+    }
+}
+
+/**
+ * Whether an error means the API linter itself failed (unreachable, 5xx,
+ * overloaded) rather than rejecting the request (4xx, invalid
+ * specification). Only these are worth retrying and count towards opening
+ * the circuit breaker; errors that are not API linter errors count too.
+ */
+export function isUpstreamFailure(error: unknown): boolean {
+    if (error instanceof InvalidSpecificationError) {
+        return false
+    }
+    if (error instanceof ApLinterServerError) {
+        const status = error.statusCode
+        return (
+            status === undefined ||
+            status >= 500 ||
+            status === 408 ||
+            status === 429
+        )
+    }
+    return true
+}
+
 const REJECTED_REQUEST_STATUSES: ReadonlySet<number> = new Set([400, 422])
 
 /**
@@ -83,6 +127,13 @@ const REJECTED_REQUEST_STATUSES: ReadonlySet<number> = new Set([400, 422])
  * the server logs.
  */
 export function toPublicErrorMessage(error: unknown): string {
+    if (error instanceof InvalidSpecificationError) {
+        const where =
+            error.line !== undefined
+                ? ` (syntax error at line ${error.line}, column ${error.column})`
+                : ''
+        return `The specification is not valid YAML or JSON${where}; fix it and try again`
+    }
     if (
         error instanceof ApiLinterServerApiError &&
         error.statusCode !== undefined &&

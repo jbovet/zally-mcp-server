@@ -17,6 +17,7 @@ import { startTestTracing, TestTracing } from '../testing/tracing'
 import {
     ApiLinterServerApiError,
     ApiLinterServerNetworkError,
+    InvalidSpecificationError,
 } from '../utils/errors'
 
 jest.mock('../utils/metrics', () => ({
@@ -305,6 +306,35 @@ describe('McpService', () => {
                 expect.objectContaining({
                     requestId: reference,
                     error: expect.stringContaining('10.0.0.5'),
+                })
+            )
+        })
+
+        it('points to the syntax error of a specification Zally cannot parse', async () => {
+            linter.validateSpecification.mockRejectedValue(
+                new InvalidSpecificationError(
+                    'Invalid specification syntax when validating specification',
+                    500,
+                    2,
+                    3
+                )
+            )
+
+            const result = await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: 'openapi: [3.0.0' },
+            })
+
+            expect(result.isError).toBe(true)
+            expect((result.content as { text: string }[])[0].text).toMatch(
+                /^validate_api_specification failed: The specification is not valid YAML or JSON \(syntax error at line 2, column 3\); fix it and try again \(reference: [0-9a-f-]{36}\)$/
+            )
+            // A client mistake, not an incident.
+            expect(logger.error).not.toHaveBeenCalled()
+            expect(logger.warn).toHaveBeenCalledWith(
+                'validate_api_specification request rejected',
+                expect.objectContaining({
+                    error: 'Invalid specification syntax when validating specification',
                 })
             )
         })

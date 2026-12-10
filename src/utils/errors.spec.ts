@@ -3,6 +3,8 @@ import {
     ApiLinterServerAuthError,
     ApiLinterServerApiError,
     ApiLinterServerNetworkError,
+    InvalidSpecificationError,
+    isUpstreamFailure,
     toPublicErrorMessage,
 } from './errors'
 
@@ -299,10 +301,53 @@ describe('toPublicErrorMessage', () => {
         expect(toPublicErrorMessage(error)).toBe(UNAVAILABLE)
     })
 
+    it('points to the syntax error of an invalid specification', () => {
+        expect(
+            toPublicErrorMessage(
+                new InvalidSpecificationError('Invalid syntax', 500, 2, 3)
+            )
+        ).toBe(
+            'The specification is not valid YAML or JSON (syntax error at line 2, column 3); fix it and try again'
+        )
+        expect(
+            toPublicErrorMessage(
+                new InvalidSpecificationError('Invalid syntax')
+            )
+        ).toBe(
+            'The specification is not valid YAML or JSON; fix it and try again'
+        )
+    })
+
     it('hides unexpected errors behind a generic message', () => {
         expect(toPublicErrorMessage(new Error('secret detail'))).toBe(
             'Internal server error'
         )
         expect(toPublicErrorMessage('a string')).toBe('Internal server error')
+    })
+})
+
+describe('isUpstreamFailure', () => {
+    it.each([
+        ['a network error', new ApiLinterServerNetworkError('ECONNREFUSED')],
+        ['a 500', new ApiLinterServerApiError('boom', 500)],
+        ['a 503', new ApiLinterServerApiError('boom', 503)],
+        ['a 429', new ApiLinterServerApiError('slow down', 429)],
+        ['a 408', new ApiLinterServerApiError('timeout', 408)],
+        ['an API error without status', new ApiLinterServerApiError('boom')],
+        ['an unexpected error', new Error('bug')],
+    ])('counts %s as a failure of the API linter', (_case, error) => {
+        expect(isUpstreamFailure(error)).toBe(true)
+    })
+
+    it.each([
+        [
+            'an invalid specification (even as a 500)',
+            new InvalidSpecificationError('syntax', 500, 1, 1),
+        ],
+        ['a 400', new ApiLinterServerApiError('Invalid format', 400)],
+        ['a 422', new ApiLinterServerApiError('unprocessable', 422)],
+        ['a 401', new ApiLinterServerAuthError('denied', 401)],
+    ])('does not count %s, a rejected request', (_case, error) => {
+        expect(isUpstreamFailure(error)).toBe(false)
     })
 })

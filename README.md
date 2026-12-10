@@ -83,9 +83,9 @@ Environment variables:
 | `PORT` | `3000` | Server port |
 | `APILINTER_URL` | `http://localhost:8080` | API Linter (Zally) service URL |
 | `APILINTER_TIMEOUT` | `10000` | Timeout of each request to the API Linter, in ms |
-| `APILINTER_MAX_RETRIES` | `3` | Retry attempts for failed requests |
+| `APILINTER_MAX_RETRIES` | `3` | Retry attempts when the API Linter fails (unreachable, 5xx, 408, 429). Rejected requests (4xx, a specification it cannot parse) are not retried |
 | `APILINTER_INITIAL_DELAY` / `APILINTER_MAX_DELAY` | `500` / `5000` | Retry backoff bounds, in ms |
-| `APILINTER_FAILURE_THRESHOLD` | `5` | Failures that open the circuit breaker |
+| `APILINTER_FAILURE_THRESHOLD` | `5` | Consecutive API Linter failures that open the circuit breaker. Rejected requests do not count |
 | `APILINTER_RESET_TIMEOUT` | `30000` | Time before the open circuit is retried, in ms |
 | `HEALTH_CHECK_INTERVAL` / `HEALTH_CHECK_TIMEOUT` | `60000` / `5000` | Health check interval and initial check timeout, in ms |
 | `RULES_CACHE_TTL_MS` | `300000` | How long the rule set is cached for `list_rules`, `get_rule_categories` and the resources, in ms. `0` disables the cache. Health checks always ask Zally |
