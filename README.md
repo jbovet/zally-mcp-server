@@ -181,6 +181,8 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 OTEL_METRICS_EXPORTER=none npm
 
 Then call a tool and open <http://localhost:16686> (service `zally-mcp-server`).
 
+Or run everything with Docker Compose: `docker compose up --build` starts Zally, the MCP server (<http://localhost:3000/mcp>) and [`grafana/otel-lgtm`](https://github.com/grafana/docker-otel-lgtm) (OTLP collector, Tempo, Prometheus and Grafana in one image). The MCP server exports traces and metrics to it; open Grafana at <http://localhost:3001> (Explore → Tempo for traces, Prometheus for `mcp_server_operation_duration_seconds` and `http_server_request_duration_seconds`). OTLP is also published on `localhost:4317`/`4318`, so `npm run dev` on the host can export to the same backend.
+
 ## Testing the Server
 
 Run the tests with:
