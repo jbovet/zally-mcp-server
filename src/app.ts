@@ -10,6 +10,7 @@ import { metricsMiddleware } from './middleware/metricsMiddleware'
 import { createRateLimiter } from './middleware/rateLimiter'
 import { AppLogger } from './utils/logger'
 import { Metrics } from './utils/metrics'
+import { createOpenApiDocument, OPENAPI_DOCUMENT_PATH } from './docs/openapi'
 
 export type AppConfig = Pick<
     Config,
@@ -37,7 +38,8 @@ export interface App {
 
 /**
  * Builds the Express application: security headers, CORS, metrics,
- * request logging, and the /health, /metrics and /mcp endpoints.
+ * request logging, and the /health, /metrics, /openapi.json and /mcp
+ * endpoints.
  */
 export function createApp({
     config,
@@ -100,6 +102,13 @@ export function createApp({
     })
 
     new MetricsController(app, logger, { token: config.metrics.token })
+
+    // OpenAPI description of these endpoints. Built once: it does not change
+    // while the server runs.
+    const openApiDocument = createOpenApiDocument()
+    app.get(OPENAPI_DOCUMENT_PATH, (_req, res) => {
+        res.json(openApiDocument)
+    })
 
     const mcpController = new StreamableHttpController(
         app,

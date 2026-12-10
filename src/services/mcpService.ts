@@ -56,30 +56,42 @@ export function formatRuleMarkdown(rule: Rule): string {
 // ---------------------------------------------------------------------------
 
 const violationSchema = z.object({
-    title: z.string(),
-    description: z.string().optional(),
-    violationType: z.string().optional(),
-    ruleLink: z.string().optional(),
-    paths: z.array(z.string()).optional(),
-    startLine: z.number().optional(),
-    endLine: z.number().optional(),
+    title: z.string().describe('Title of the rule that is violated'),
+    description: z.string().optional().describe('What is wrong'),
+    violationType: z
+        .string()
+        .optional()
+        .describe('Severity: MUST, SHOULD, MAY or HINT'),
+    ruleLink: z.string().optional().describe('Link to the rule guideline'),
+    paths: z
+        .array(z.string())
+        .optional()
+        .describe('JSON pointers to the offending parts of the specification'),
+    startLine: z
+        .number()
+        .optional()
+        .describe('First line of the violation, when known'),
+    endLine: z
+        .number()
+        .optional()
+        .describe('Last line of the violation, when known'),
 })
 
 const validationOutputSchema = z.object({
-    violationsCount: z.number().int(),
+    violationsCount: z.number().int().describe('Number of violations'),
     violations: z.array(violationSchema),
 })
 
 const ruleSchema = z.object({
-    code: z.string(),
+    code: z.string().describe('Rule code, e.g. "215"'),
     title: z.string(),
-    type: z.string().optional(),
-    url: z.string().optional(),
+    type: z.string().optional().describe('Severity: MUST, SHOULD, MAY or HINT'),
+    url: z.string().optional().describe('Link to the rule guideline'),
     isActive: z.boolean().optional(),
 })
 
 const listRulesOutputSchema = z.object({
-    count: z.number().int(),
+    count: z.number().int().describe('Number of rules'),
     rules: z.array(ruleSchema),
 })
 
@@ -91,20 +103,32 @@ const severityBreakdownSchema = z.object({
 })
 
 const qualityScoreOutputSchema = z.object({
-    value: z.number(),
+    value: z
+        .number()
+        .describe(
+            'Score from 0 to 10: 10 without violations, 7 without MUST ' +
+                'violations, 5 with 1 to 10 MUST violations, 2 with more'
+        ),
     rating: z.enum(['Critical', 'Poor', 'Good', 'Perfect']),
-    breakdown: severityBreakdownSchema,
+    breakdown: severityBreakdownSchema.describe('Violations by severity'),
     totalViolations: z.number().int(),
-    goalAchieved: z.boolean(),
+    goalAchieved: z
+        .boolean()
+        .describe('Whether the specification has no violations'),
 })
 
 const categoriesOutputSchema = z.object({
-    count: z.number().int(),
+    count: z.number().int().describe('Number of categories'),
     categories: z.array(
         z.object({
-            name: z.string(),
+            name: z
+                .string()
+                .describe('Rule severity: MUST, SHOULD, MAY or HINT'),
             description: z.string(),
-            ruleCount: z.number().int(),
+            ruleCount: z
+                .number()
+                .int()
+                .describe('Number of rules in the category'),
         })
     ),
 })

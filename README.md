@@ -13,7 +13,7 @@ The OpenAPI MCP Server powers seamless communication between LLM and REST APIs b
 | **Circuit Breakers** |  ✅  |  |
 | **Retry Pattern** |  ✅  |  |
 | **Health Checks** |  ✅  |  |
-| **API Documentation** | ❌ |  Planning |
+| **API Documentation** | ✅ | OpenAPI 3.0 at `/openapi.json` and an MCP reference, generated from the server (see [API Documentation](#api-documentation)) |
 | **Rate Limiting** | ✅ | Per client IP on `/mcp`, in memory (see [Security](#security)) |
 | **Security Controls** | ✅ | Host and Origin validation, security headers, request size limit, sanitized errors, optional `/metrics` token |
 | **Error Handling** |  ✅  |  |
@@ -208,9 +208,22 @@ This will start the interactive client, allowing you to test various commands an
 > validate-api-rules ./my-api-spec.json id
 ```
 
+## API Documentation
+
+- **HTTP endpoints**: an OpenAPI document, served at `GET /openapi.json` and kept in [docs/openapi.json](docs/openapi.json). It covers `POST /mcp` (headers, example requests for the 2026-07-28 and older protocol revisions, and every error status), `/health`, `/metrics` and itself. It is OpenAPI 3.0 rather than 3.1 because Zally checks every document against the 3.0 schema
+- **MCP surface**: [docs/mcp-reference.md](docs/mcp-reference.md) lists the tools with every argument and result field, the resources and the prompts
+
+Both files are generated from the server's own definitions:
+
+```bash
+npm run docs
+```
+
+The tests fail when the files are out of date, when a route is missing from the OpenAPI document, or when one of its example responses is not what the server actually answers.
+
 ## Tools
 
-The MCP server provides the following tools for API Linting:
+The MCP server provides the following tools for API Linting (arguments and result fields in [docs/mcp-reference.md](docs/mcp-reference.md)):
 
 - `validate_api_specification`: Validates an API specification (OpenAPI/Swagger) against API Linter rules
   - Parameters: `spec` (API specification content), `ignoreRuleCodes` (optional rule codes to skip, the `code` values from `list_rules`, e.g. `"215"`). `ruleIds` is still accepted as a deprecated alias
@@ -219,8 +232,8 @@ The MCP server provides the following tools for API Linting:
   - **Circuit Breaker**: Stops validation requests if the API Linter service becomes unresponsive
 
 - `list_rules`: Lists all available API Linter rules
-  - Parameters: `isActive` (optional boolean to filter by active status)
-  - Returns: List of available linting rules with their details
+  - Parameters: None
+  - Returns: Every active linting rule with its details
   - **Retry Logic**: Retries rule listing requests in case of transient failures
   - **Circuit Breaker**: Prevents further requests if the API Linter service exceeds failure thresholds
 
@@ -257,7 +270,7 @@ The MCP server provides the following pre-configured prompts:
 
 ## Security Notes
 
-- **DNS rebinding protection**: `/mcp` checks the `Host` header (`ALLOWED_HOSTS`) and the `Origin` header (`ALLOWED_ORIGINS`) and answers `403` otherwise. `/health` and `/metrics` skip the Host check so orchestrator probes that reach the pod by IP keep working
+- **DNS rebinding protection**: `/mcp` checks the `Host` header (`ALLOWED_HOSTS`) and the `Origin` header (`ALLOWED_ORIGINS`) and answers `403` otherwise. `/health`, `/metrics` and `/openapi.json` skip the Host check so orchestrator probes that reach the pod by IP keep working
 - **Rate limiting**: each client IP can make `RATE_LIMIT_MAX` requests to `/mcp` per window, so one client cannot flood Zally. Over the limit the server answers `429` with `Retry-After` and `RateLimit` headers and counts it in `mcp_requests_rejected_total{reason="rate_limit"}`. Counters live in memory, so with several replicas each one applies the limit on its own; behind a proxy set `TRUST_PROXY`
 - **Request size limit**: bodies over `MAX_REQUEST_BODY_SIZE` are rejected with `413` before they are parsed or forwarded to Zally
 - **Security headers** (Helmet): `X-Content-Type-Options`, `Content-Security-Policy`, `X-Frame-Options` and others; `X-Powered-By` is removed
