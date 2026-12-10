@@ -80,8 +80,8 @@ Environment variables:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `PORT` | `3000` | Server port |
-| `APILINTER_URL` | `http://localhost:8080` | API Linter (Zally) service URL |
+| `PORT` | `3000` | Server port, `1` to `65535` |
+| `APILINTER_URL` | `http://localhost:8080` | API Linter (Zally) service URL, `http` or `https` |
 | `APILINTER_TIMEOUT` | `10000` | Timeout of each request to the API Linter, in ms |
 | `APILINTER_MAX_RETRIES` | `3` | Retry attempts when the API Linter fails (unreachable, 5xx, 408, 429). Rejected requests (4xx, a specification it cannot parse) are not retried |
 | `APILINTER_INITIAL_DELAY` / `APILINTER_MAX_DELAY` | `500` / `5000` | Retry backoff bounds, in ms |
@@ -91,6 +91,7 @@ Environment variables:
 | `HEALTH_CHECK_REQUEST_TIMEOUT` | `2000` | Timeout of the single request a health check sends to Zally, in ms. Health checks are not retried and skip the circuit breaker, so `/health` answers within this time; keep it below your probe's timeout (3 s in the Docker `HEALTHCHECK`) |
 | `RULES_CACHE_TTL_MS` | `300000` | How long the rule set is cached for `list_rules`, `get_rule_categories` and the resources, in ms. `0` disables the cache. Health checks always ask Zally |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `http` or `debug` |
+| `NODE_ENV` | `development` | `production` writes one JSON object per log line; `development` and `test` write readable console lines |
 
 `/health` answers `503` while Zally is unreachable. Use it as a readiness probe rather than a liveness probe: restarting this server does not bring Zally back.
 
@@ -106,7 +107,7 @@ Environment variables:
 | `MAX_REQUEST_BODY_SIZE` | `4194304` (4 MiB) | Largest `/mcp` request body, in bytes; larger requests get `413` |
 | `METRICS_TOKEN` | _(unset)_ | When set, `/metrics` requires `Authorization: Bearer <token>` (Prometheus `authorization` scrape setting) |
 
-Invalid numeric values stop the server at startup with an error naming the variable.
+Invalid values stop the server at startup with an error naming the variable: text or negative numbers where an integer is expected, `0` for a timeout, interval or failure threshold, an unknown `LOG_LEVEL` or `NODE_ENV`, an `APILINTER_URL` that is not an http(s) URL.
 
 ### OpenTelemetry
 

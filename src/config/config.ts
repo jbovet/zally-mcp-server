@@ -49,26 +49,81 @@ export interface Config {
 }
 
 /**
- * Reads an integer of at least `min` from the environment.
- * @throws Error when the variable is set to anything else
+ * Reads an integer from `min` to `max` from the environment.
+ * @throws Error naming the variable when it is set to anything else
  */
 export function readInteger(
     env: NodeJS.ProcessEnv,
     name: string,
     defaultValue: number,
-    min = 0
+    min = 0,
+    max = Number.MAX_SAFE_INTEGER
 ): number {
     const raw = env[name]?.trim()
     if (!raw) {
         return defaultValue
     }
     const value = /^\d+$/.test(raw) ? Number(raw) : NaN
-    if (!Number.isSafeInteger(value) || value < min) {
+    if (!Number.isSafeInteger(value) || value < min || value > max) {
+        const expected =
+            max === Number.MAX_SAFE_INTEGER
+                ? `an integer >= ${min}`
+                : `an integer from ${min} to ${max}`
         throw new Error(
-            `Invalid value for ${name}: "${raw}" (expected an integer >= ${min})`
+            `Invalid value for ${name}: "${raw}" (expected ${expected})`
         )
     }
     return value
+}
+
+/**
+ * Reads one of `allowed` from the environment. The match is exact, so a
+ * value other tools would not recognize either (`Production`) is rejected.
+ * @throws Error naming the variable when it is set to anything else
+ */
+export function readEnum<T extends string>(
+    env: NodeJS.ProcessEnv,
+    name: string,
+    allowed: readonly T[],
+    defaultValue: T
+): T {
+    const raw = env[name]?.trim()
+    if (!raw) {
+        return defaultValue
+    }
+    if (!(allowed as readonly string[]).includes(raw)) {
+        throw new Error(
+            `Invalid value for ${name}: "${raw}" (expected one of ${allowed.join(', ')})`
+        )
+    }
+    return raw as T
+}
+
+/**
+ * Reads an absolute http(s) URL from the environment.
+ * @throws Error naming the variable when it is set to anything else
+ */
+export function readUrl(
+    env: NodeJS.ProcessEnv,
+    name: string,
+    defaultValue: string
+): string {
+    const raw = env[name]?.trim()
+    if (!raw) {
+        return defaultValue
+    }
+    let protocol: string | undefined
+    try {
+        protocol = new URL(raw).protocol
+    } catch {
+        // Not a URL: reported below
+    }
+    if (protocol !== 'http:' && protocol !== 'https:') {
+        throw new Error(
+            `Invalid value for ${name}: "${raw}" (expected an http or https URL)`
+        )
+    }
+    return raw
 }
 
 /**
@@ -110,79 +165,138 @@ export function readTrustProxy(
 }
 
 /**
- * Application configuration object.
- * Values are loaded from environment variables with fallbacks.
- * Configuration is optimized for container deployment.
+ * Thrown by {@link loadConfig} with every invalid environment variable, so
+ * they can all be fixed at once.
  */
-export const config: Config = {
-    environment:
-        (process.env.NODE_ENV as 'development' | 'test' | 'production') ||
-        'development',
-    port: parseInt(process.env.PORT || '3000', 10),
-    url: process.env.APILINTER_URL || 'http://localhost:8080',
-    apiLinter: {
-        timeout: parseInt(process.env.APILINTER_TIMEOUT || '10000', 10),
-        retry: {
-            maxRetries: parseInt(process.env.APILINTER_MAX_RETRIES || '3', 10),
-            initialDelayMs: parseInt(
-                process.env.APILINTER_INITIAL_DELAY || '500',
-                10
-            ),
-            maxDelayMs: parseInt(process.env.APILINTER_MAX_DELAY || '5000', 10),
+export class ConfigError extends Error {
+    constructor(readonly problems: string[]) {
+        super(problems.join('\n'))
+        this.name = 'ConfigError'
+    }
+}
+
+/**
+ * Reads the application configuration from environment variables, with
+ * defaults suited to container deployment.
+ * @throws ConfigError naming each variable set to an invalid value
+ */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+    const problems: string[] = []
+    // Runs a reader that throws, noting the error instead
+    const check = <T>(read: () => T, fallback: T): T => {
+        try {
+            return read()
+        } catch (error) {
+            problems.push((error as Error).message)
+            return fallback
+        }
+    }
+    const integer = (
+        name: string,
+        defaultValue: number,
+        min = 0,
+        max?: number
+    ) =>
+        check(
+            () => readInteger(env, name, defaultValue, min, max),
+            defaultValue
+        )
+
+    const config: Config = {
+        environment: check(
+            () =>
+                readEnum(
+                    env,
+                    'NODE_ENV',
+                    ['development', 'test', 'production'],
+                    'development'
+                ),
+            'development'
+        ),
+        port: integer('PORT', 3000, 1, 65_535),
+        url: check(
+            () => readUrl(env, 'APILINTER_URL', 'http://localhost:8080'),
+            ''
+        ),
+        apiLinter: {
+            timeout: integer('APILINTER_TIMEOUT', 10_000, 1),
+            retry: {
+                maxRetries: integer('APILINTER_MAX_RETRIES', 3),
+                initialDelayMs: integer('APILINTER_INITIAL_DELAY', 500),
+                maxDelayMs: integer('APILINTER_MAX_DELAY', 5000),
+            },
+            circuitBreaker: {
+                failureThreshold: integer('APILINTER_FAILURE_THRESHOLD', 5, 1),
+                resetTimeout: integer('APILINTER_RESET_TIMEOUT', 30_000, 1),
+            },
         },
-        circuitBreaker: {
-            failureThreshold: parseInt(
-                process.env.APILINTER_FAILURE_THRESHOLD || '5',
-                10
-            ),
-            resetTimeout: parseInt(
-                process.env.APILINTER_RESET_TIMEOUT || '30000',
-                10
+        logging: {
+            level: check(
+                () =>
+                    readEnum(
+                        env,
+                        'LOG_LEVEL',
+                        Object.values(LogLevel),
+                        LogLevel.INFO
+                    ),
+                LogLevel.INFO
             ),
         },
-    },
-    logging: {
-        level: (process.env.LOG_LEVEL as LogLevel) || LogLevel.INFO,
-    },
-    healthCheck: {
-        checkIntervalMs: parseInt(
-            process.env.HEALTH_CHECK_INTERVAL || '60000',
-            10
-        ), // Default to 1 minute
-        initialCheckTimeoutMs: parseInt(
-            process.env.HEALTH_CHECK_TIMEOUT || '5000',
-            10
-        ), // Default to 5 seconds for initial check
-        // Below the 3 s timeout of the Docker HEALTHCHECK
-        requestTimeoutMs: readInteger(
-            process.env,
-            'HEALTH_CHECK_REQUEST_TIMEOUT',
-            2000,
+        healthCheck: {
+            checkIntervalMs: integer('HEALTH_CHECK_INTERVAL', 60_000, 1),
+            // How long startup waits for the initial health check
+            initialCheckTimeoutMs: integer('HEALTH_CHECK_TIMEOUT', 5000, 1),
+            // Below the 3 s timeout of the Docker HEALTHCHECK
+            requestTimeoutMs: integer('HEALTH_CHECK_REQUEST_TIMEOUT', 2000, 1),
+        },
+        allowedOrigins: readList(env, 'ALLOWED_ORIGINS', [
+            'http://localhost:3000',
+            'http://127.0.0.1:3000',
+        ]),
+        allowedHosts: readList(env, 'ALLOWED_HOSTS', [
+            'localhost',
+            '127.0.0.1',
+            '[::1]',
+        ]),
+        trustProxy: readTrustProxy(env),
+        maxRequestBodySize: integer(
+            'MAX_REQUEST_BODY_SIZE',
+            4 * 1024 * 1024,
             1
         ),
-    },
-    allowedOrigins: readList(process.env, 'ALLOWED_ORIGINS', [
-        'http://localhost:3000',
-        'http://127.0.0.1:3000',
-    ]),
-    allowedHosts: readList(process.env, 'ALLOWED_HOSTS', [
-        'localhost',
-        '127.0.0.1',
-        '[::1]',
-    ]),
-    trustProxy: readTrustProxy(process.env),
-    maxRequestBodySize: readInteger(
-        process.env,
-        'MAX_REQUEST_BODY_SIZE',
-        4 * 1024 * 1024,
-        1
-    ),
-    rateLimit: {
-        windowMs: readInteger(process.env, 'RATE_LIMIT_WINDOW_MS', 60_000, 1),
-        max: readInteger(process.env, 'RATE_LIMIT_MAX', 100),
-    },
-    metrics: {
-        token: process.env.METRICS_TOKEN?.trim() || undefined,
-    },
-    rulesCacheTtlMs: readInteger(process.env, 'RULES_CACHE_TTL_MS', 300_000),
+        rateLimit: {
+            windowMs: integer('RATE_LIMIT_WINDOW_MS', 60_000, 1),
+            max: integer('RATE_LIMIT_MAX', 100),
+        },
+        metrics: {
+            token: env.METRICS_TOKEN?.trim() || undefined,
+        },
+        rulesCacheTtlMs: integer('RULES_CACHE_TTL_MS', 300_000),
+    }
+
+    if (problems.length > 0) {
+        throw new ConfigError(problems)
+    }
+    return config
+}
+
+/**
+ * Loads the configuration for an entry point. On invalid values, prints them
+ * to stderr and exits with status 1: the logger, whose level and format come
+ * from this configuration, is not available yet.
+ */
+export function loadConfigOrExit(env: NodeJS.ProcessEnv = process.env): Config {
+    try {
+        return loadConfig(env)
+    } catch (error) {
+        if (!(error instanceof ConfigError)) {
+            throw error
+        }
+        process.stderr.write(
+            `Invalid configuration, not starting:\n${error.problems
+                .map((problem) => `  ${problem}\n`)
+                .join('')}`
+        )
+        process.exit(1)
+    }
 }
