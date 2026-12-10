@@ -572,11 +572,15 @@ process.stdin.on('data', async (data) => {
     }
 })
 
-// Handle Ctrl+C
-process.on('SIGINT', async () => {
+// Handle Ctrl+C. In raw mode the terminal does not turn Ctrl+C into a
+// SIGINT signal: readline receives it as a keystroke and emits its own
+// 'SIGINT' event. process.on('SIGINT') still covers `kill -INT`.
+const onInterrupt = async () => {
     console.log('\nReceived SIGINT. Cleaning up...')
     await cleanup()
-})
+}
+readline.on('SIGINT', onInterrupt)
+process.on('SIGINT', onInterrupt)
 
 // Start the interactive client
 main().catch((error: unknown) => {
