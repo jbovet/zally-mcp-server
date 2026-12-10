@@ -189,6 +189,8 @@ Then call a tool and open <http://localhost:16686> (service `zally-mcp-server`).
 
 Or run everything with Docker Compose: `docker compose up --build` starts Zally, the MCP server (<http://localhost:3000/mcp>) and [`grafana/otel-lgtm`](https://github.com/grafana/docker-otel-lgtm) (OTLP collector, Tempo, Prometheus and Grafana in one image). The MCP server exports traces and metrics to it; open Grafana at <http://localhost:3001> (the [golden signals dashboard](#dashboard); Explore → Tempo for traces, Prometheus for `mcp_server_operation_duration_seconds` and `http_server_request_duration_seconds`). It also starts Jaeger: `otel-lgtm` forwards every trace to it, so the same traces are in the Jaeger UI at <http://localhost:16686>. OTLP is also published on `localhost:4317`/`4318`, so `npm run dev` on the host can export to the same backend.
 
+Zally runs from the only build of its image (2020, `linux/amd64`, emulated on arm64 hosts), pinned by digest, on PostgreSQL 18. The MCP server starts once Zally's health check passes, about 30 seconds after `up`. Compose files before PostgreSQL 18 kept PostgreSQL 13 data in a `postgres-data` volume, which PostgreSQL 18 cannot read: the database now lives in a new `pgdata` volume, and the old one can be removed (`docker volume ls`, then `docker volume rm`).
+
 ## Golden signals
 
 The four golden signals, in Prometheus (`/metrics`) and OpenTelemetry:
