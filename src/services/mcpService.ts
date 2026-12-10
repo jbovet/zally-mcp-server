@@ -11,7 +11,7 @@ import { z } from 'zod'
 import { ApiLinterService } from './apiLinterService'
 import { AppLogger } from '../utils/logger'
 import { Metrics } from '../utils/metrics'
-import { toPublicErrorMessage } from '../utils/errors'
+import { isUpstreamFailure, toPublicErrorMessage } from '../utils/errors'
 import { LinterResult, Rule, Violation } from '../models/apiLinter'
 
 /** Metadata the server advertises to clients (initialize / server/discover). */
@@ -334,11 +334,20 @@ export class McpService {
             return result
         } catch (error) {
             Metrics.recordMcpTool(toolName, 'failure', Date.now() - startTime)
-            this.logger.error(`Error in ${toolName}`, {
-                requestId,
-                error: error instanceof Error ? error.message : String(error),
-                stack: error instanceof Error ? error.stack : undefined,
-            })
+            if (isUpstreamFailure(error)) {
+                this.logger.error(`Error in ${toolName}`, {
+                    requestId,
+                    error:
+                        error instanceof Error ? error.message : String(error),
+                    stack: error instanceof Error ? error.stack : undefined,
+                })
+            } else {
+                // The request was rejected (e.g. an invalid specification).
+                this.logger.warn(`${toolName} request rejected`, {
+                    requestId,
+                    error: (error as Error).message,
+                })
+            }
             // Internal details stay in the logs; the reference ties the
             // client's error to the log entry.
             return {

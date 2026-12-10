@@ -14,6 +14,11 @@ export interface RetryOptions {
     backoffFactor: number
     // If true, adds jitter to retry delays to prevent thundering herd problem
     jitter: boolean
+    /**
+     * Whether an error is worth retrying. Errors for which it returns false
+     * are rethrown at once. Default: retry every error.
+     */
+    shouldRetry?: (error: unknown) => boolean
 }
 
 const DEFAULT_OPTIONS: RetryOptions = {
@@ -89,6 +94,19 @@ export class RetryManager {
                 return result
             } catch (error) {
                 lastError = error
+                if (
+                    this.options.shouldRetry &&
+                    !this.options.shouldRetry(error)
+                ) {
+                    this.logger.debug(
+                        `RetryManager: Operation ${operationName} failed with an error that is not retried`,
+                        {
+                            error:
+                                error instanceof Error ? error.message : error,
+                        }
+                    )
+                    throw error
+                }
                 this.logger.warn(
                     `RetryManager: Operation ${operationName} failed on attempt ${attempt + 1}/${this.options.maxRetries + 1}`,
                     {
