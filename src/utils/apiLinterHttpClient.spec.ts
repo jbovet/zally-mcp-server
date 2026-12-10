@@ -9,7 +9,9 @@ import {
     ApiLinterServerAuthError,
     ApiLinterServerNetworkError,
     InvalidSpecificationError,
+    RequestCancelledError,
 } from './errors'
+import { AppLogger, getLogger } from './logger'
 import { tracer } from './tracing'
 import { Metrics } from './metrics'
 import { CircuitBreakerState } from '../circuitbreaker/circuitBreaker'
@@ -516,5 +518,147 @@ describe('ApiLinterHTTPClient.checkAvailability', () => {
             1,
             'ApiLinterServerNetworkError'
         )
+    })
+})
+
+describe('ApiLinterHTTPClient cancellation', () => {
+    let recordCall: jest.SpyInstance
+
+    beforeEach(() => {
+        mockedGet.mockReset()
+        mockedPost.mockReset()
+        recordCall = jest.spyOn(Metrics, 'recordApiLinterCall')
+    })
+    afterEach(() => jest.restoreAllMocks())
+
+    // Retries with a long backoff, and a circuit that opens on one failure
+    const client = (initialDelayMs = 1) =>
+        new ApiLinterHTTPClient('http://zally.test', {
+            retryOptions: {
+                maxRetries: 3,
+                initialDelayMs,
+                maxDelayMs: initialDelayMs,
+                jitter: false,
+            },
+            circuitBreakerOptions: { failureThreshold: 1 },
+        })
+
+    /** What axios does once the request's signal aborts. */
+    const canceled = () => new axios.CanceledError('canceled')
+
+    it('gives the caller signal to axios', async () => {
+        mockedPost.mockResolvedValue({ data: { violations: [] } })
+        mockedGet.mockResolvedValue({ data: { rules: [] } })
+        const { signal } = new AbortController()
+        const zally = client()
+
+        await zally.validateSpec('{}', undefined, signal)
+        await zally.listRules(true, signal)
+
+        expect(mockedPost.mock.calls[0][2]).toMatchObject({ signal })
+        expect(mockedGet.mock.calls[0][1]).toMatchObject({ signal })
+    })
+
+    it('stops at once when the caller gives up during a request', async () => {
+        const caller = new AbortController()
+        mockedPost.mockImplementation(async () => {
+            caller.abort()
+            throw canceled()
+        })
+        const zally = client()
+
+        await expect(
+            zally.validateSpec('{}', undefined, caller.signal)
+        ).rejects.toThrow(RequestCancelledError)
+
+        expect(mockedPost).toHaveBeenCalledTimes(1)
+        expect(recordCall).toHaveBeenCalledWith(
+            'validateSpec',
+            'cancelled',
+            expect.any(Number),
+            1,
+            'RequestCancelledError'
+        )
+    })
+
+    it('makes no more attempts when the caller gives up during the backoff', async () => {
+        const caller = new AbortController()
+        mockedPost.mockRejectedValue(httpError(503))
+        const started = performance.now()
+
+        const call = client(60_000).validateSpec('{}', undefined, caller.signal)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        caller.abort()
+
+        await expect(call).rejects.toThrow(RequestCancelledError)
+        expect(performance.now() - started).toBeLessThan(5000)
+        expect(mockedPost).toHaveBeenCalledTimes(1)
+        expect(recordCall).toHaveBeenCalledWith(
+            'validateSpec',
+            'cancelled',
+            expect.any(Number),
+            1,
+            'RequestCancelledError'
+        )
+    })
+
+    it('does not open the circuit for cancelled calls', async () => {
+        const zally = client()
+        for (let i = 0; i < 3; i++) {
+            const caller = new AbortController()
+            mockedPost.mockImplementationOnce(async () => {
+                caller.abort()
+                throw canceled()
+            })
+            await zally
+                .validateSpec('{}', undefined, caller.signal)
+                .catch(() => undefined)
+        }
+
+        mockedPost.mockResolvedValue({ data: { violations: [] } })
+        await expect(zally.validateSpec('{}')).resolves.toMatchObject({
+            violations: [],
+        })
+    })
+
+    it('makes no request for a caller that already gave up', async () => {
+        await expect(
+            client().listRules(true, AbortSignal.abort())
+        ).rejects.toThrow(RequestCancelledError)
+        expect(mockedGet).not.toHaveBeenCalled()
+    })
+})
+
+describe('ApiLinterHTTPClient logging', () => {
+    beforeEach(() => {
+        mockedPost.mockReset()
+        jest.clearAllMocks()
+    })
+
+    it('logs a failed call, retries included, at debug level only', async () => {
+        mockedPost.mockRejectedValue(httpError(503))
+        const logger = {
+            error: jest.fn(),
+            warn: jest.fn(),
+            info: jest.fn(),
+            debug: jest.fn(),
+        }
+        const zally = new ApiLinterHTTPClient('http://zally.test', {
+            retryOptions: { maxRetries: 3, initialDelayMs: 1, jitter: false },
+            circuitBreakerOptions: { failureThreshold: 1 },
+            logger: logger as unknown as AppLogger,
+        })
+
+        await expect(zally.validateSpec('{}')).rejects.toThrow(
+            ApiLinterServerApiError
+        )
+
+        expect(mockedPost).toHaveBeenCalledTimes(4)
+        // The client's own logger, and the one the retries and the
+        // circuit breaker use: the MCP layer logs the failure once
+        for (const log of [logger, getLogger()]) {
+            expect(log.error).not.toHaveBeenCalled()
+            expect(log.warn).not.toHaveBeenCalled()
+        }
     })
 })

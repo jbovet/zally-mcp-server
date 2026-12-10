@@ -1,7 +1,6 @@
 import { LinterResult, Rule } from '../models/apiLinter'
 import { ApiLinterHTTPClient } from '../utils/apiLinterHttpClient'
 import { getLogger } from '../utils/logger'
-import { isUpstreamFailure } from '../utils/errors'
 
 /**
  * Repository that handles data access to the ApiLinterServer API.
@@ -23,23 +22,25 @@ export class ApiLinterRepository {
     /**
      * Gets all available rules from the API Linter server
      * @param isActive - Whether to filter for active rules only
+     * @param signal - Aborted when the caller gives up
      * @returns Promise with an array of Rules
      */
-    async getRules(isActive: boolean): Promise<Rule[]> {
+    async getRules(isActive: boolean, signal?: AbortSignal): Promise<Rule[]> {
         this.logger.debug('Fetching rules from API Linter server', { isActive })
 
         try {
-            const rules = await this.apiLinterClient.listRules(isActive)
+            const rules = await this.apiLinterClient.listRules(isActive, signal)
             this.logger.debug('Successfully retrieved rules', {
                 count: rules.length,
                 isActive,
             })
             return rules
         } catch (error) {
-            this.logger.error('Error fetching rules from API Linter server', {
-                error,
+            // Debug only: the MCP layer logs the failure once, with the
+            // reference it gives the client.
+            this.logger.debug('Error fetching rules from API Linter server', {
+                error: error instanceof Error ? error.message : error,
                 isActive,
-                stack: error instanceof Error ? error.stack : undefined,
             })
             throw error
         }
@@ -58,11 +59,13 @@ export class ApiLinterRepository {
      * Validates an API specification against the linter's active rules.
      * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
      * @param ignoreRuleIds - Optional rule IDs (rule codes) to skip during validation
+     * @param signal - Aborted when the caller gives up
      * @returns Promise with validation results containing any issues found
      */
     async validateSpecification(
         specContent: string,
-        ignoreRuleIds?: string[]
+        ignoreRuleIds?: string[],
+        signal?: AbortSignal
     ): Promise<LinterResult> {
         this.logger.debug(
             'Validating specification against API Linter server',
@@ -77,7 +80,8 @@ export class ApiLinterRepository {
 
             const result = await this.apiLinterClient.validateSpec(
                 specContent,
-                ignoreRuleIds
+                ignoreRuleIds,
+                signal
             )
 
             const duration = Date.now() - startTime
@@ -88,18 +92,15 @@ export class ApiLinterRepository {
 
             return result
         } catch (error) {
-            // Rejected requests (e.g. an invalid specification) are the
-            // client's: the HTTP client already logged them as warnings.
-            if (isUpstreamFailure(error)) {
-                this.logger.error(
-                    'Error validating specification with API Linter server',
-                    {
-                        error,
-                        ignoreRuleIdsCount: ignoreRuleIds?.length,
-                        stack: error instanceof Error ? error.stack : undefined,
-                    }
-                )
-            }
+            // Debug only: the MCP layer logs the failure once, with the
+            // reference it gives the client.
+            this.logger.debug(
+                'Error validating specification with API Linter server',
+                {
+                    error: error instanceof Error ? error.message : error,
+                    ignoreRuleIdsCount: ignoreRuleIds?.length,
+                }
+            )
             throw error
         }
     }

@@ -7,6 +7,13 @@ import { Metrics } from './utils/metrics'
 import { createApp } from './app'
 import { createServices } from './bootstrap'
 import { isTelemetryStarted, shutdownTelemetry } from './telemetry'
+import { createShutdown } from './shutdown'
+
+/**
+ * How long telemetry gets to flush before the process exits, in ms. The
+ * process exits at most SHUTDOWN_TIMEOUT_MS plus this after the signal.
+ */
+const TELEMETRY_FLUSH_TIMEOUT_MS = 2000
 
 async function main() {
     const config = loadConfigOrExit()
@@ -94,20 +101,14 @@ async function main() {
             )
         })
 
-        // Graceful shutdown
-        const shutdown = (signal: string) => {
-            logger.info(`Received ${signal}, shutting down`)
-            closeApp()
-                .catch((error) =>
-                    logger.error('Error closing MCP handler', { error })
-                )
-                .finally(() =>
-                    // Flush telemetry once in-flight requests have ended.
-                    httpServer.close(() =>
-                        shutdownTelemetry().finally(() => process.exit(0))
-                    )
-                )
-        }
+        const shutdown = createShutdown({
+            httpServer,
+            timeoutMs: config.shutdownTimeoutMs,
+            logger,
+            closeApp,
+            flushTelemetry: () => shutdownTelemetry(TELEMETRY_FLUSH_TIMEOUT_MS),
+            exit: (code) => process.exit(code),
+        })
         process.once('SIGTERM', () => shutdown('SIGTERM'))
         process.once('SIGINT', () => shutdown('SIGINT'))
     } catch (error) {

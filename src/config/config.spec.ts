@@ -134,6 +134,16 @@ describe('loadConfig', () => {
         expect(loadConfig({ RULES_CACHE_TTL_MS: '0' }).rulesCacheTtlMs).toBe(0)
     })
 
+    it('gives requests in flight 5 s to finish on shutdown unless SHUTDOWN_TIMEOUT_MS says otherwise', () => {
+        expect(loadConfig({}).shutdownTimeoutMs).toBe(5000)
+        expect(
+            loadConfig({ SHUTDOWN_TIMEOUT_MS: '8000' }).shutdownTimeoutMs
+        ).toBe(8000)
+        expect(() => loadConfig({ SHUTDOWN_TIMEOUT_MS: '5s' })).toThrow(
+            /SHUTDOWN_TIMEOUT_MS/
+        )
+    })
+
     it('bounds the health check request by 2 s unless HEALTH_CHECK_REQUEST_TIMEOUT says otherwise', () => {
         expect(
             loadConfig({ HEALTH_CHECK_REQUEST_TIMEOUT: undefined }).healthCheck

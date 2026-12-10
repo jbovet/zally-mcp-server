@@ -70,9 +70,22 @@ export class ApiLinterServerNetworkError extends ApiLinterServerError {
 }
 
 /**
- * Upstream statuses meaning the linter rejected the request itself (for
- * example an unparsable specification), as opposed to being unavailable.
+ * The caller gave up on a request to the API linter (the MCP client
+ * disconnected or cancelled it, or the server is shutting down) before it
+ * ended. It says nothing about the API linter, so it is neither retried
+ * nor counted as a failure.
  */
+export class RequestCancelledError extends ApiLinterServerError {
+    /**
+     * Creates a new cancellation error.
+     * @param message - The error message
+     */
+    constructor(message: string) {
+        super(message)
+        this.name = 'RequestCancelledError'
+    }
+}
+
 /**
  * The API linter could not parse the specification: a YAML or JSON syntax
  * error in the client's input. Zally reports these as a 500, but they are
@@ -98,11 +111,15 @@ export class InvalidSpecificationError extends ApiLinterServerApiError {
 /**
  * Whether an error means the API linter itself failed (unreachable, 5xx,
  * overloaded) rather than rejecting the request (4xx, invalid
- * specification). Only these are worth retrying and count towards opening
- * the circuit breaker; errors that are not API linter errors count too.
+ * specification) or the caller giving up on it. Only these are worth
+ * retrying and count towards opening the circuit breaker; errors that are
+ * not API linter errors count too.
  */
 export function isUpstreamFailure(error: unknown): boolean {
-    if (error instanceof InvalidSpecificationError) {
+    if (
+        error instanceof InvalidSpecificationError ||
+        error instanceof RequestCancelledError
+    ) {
         return false
     }
     if (error instanceof ApiLinterServerError) {
@@ -127,6 +144,9 @@ const REJECTED_REQUEST_STATUSES: ReadonlySet<number> = new Set([400, 422])
  * the server logs.
  */
 export function toPublicErrorMessage(error: unknown): string {
+    if (error instanceof RequestCancelledError) {
+        return 'The request was cancelled'
+    }
     if (error instanceof InvalidSpecificationError) {
         const where =
             error.line !== undefined

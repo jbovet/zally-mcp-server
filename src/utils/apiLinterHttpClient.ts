@@ -1,6 +1,7 @@
 import {
     CircuitBreaker,
     CircuitBreakerOptions,
+    CircuitOpenError,
 } from '../circuitbreaker/circuitBreaker'
 import { RetryOptions, RetryManager } from '../circuitbreaker/retry'
 import { Rule, LinterResult, Violation } from '../models/apiLinter'
@@ -11,6 +12,7 @@ import {
     ApiLinterServerError,
     InvalidSpecificationError,
     isUpstreamFailure,
+    RequestCancelledError,
 } from './errors'
 import axios, { AxiosError, AxiosRequestConfig } from 'axios'
 import { AppLogger } from './logger'
@@ -93,49 +95,60 @@ export class ApiLinterHTTPClient {
 
     /**
      * Lists all available rules from the API with resilience features
+     * @param isActive - Whether to list only active rules
+     * @param signal - Aborted when the caller gives up: cancels the request
+     *   and the retries, and the call fails with RequestCancelledError
      * @returns Promise with an array of Rules
      */
-    async listRules(isActive?: boolean): Promise<Rule[]> {
+    async listRules(isActive?: boolean, signal?: AbortSignal): Promise<Rule[]> {
         this.logger?.debug('Listing API linting rules', { isActive })
 
-        return this.execute('listRules', 'listing rules', async () => {
-            this.logger?.debug(
-                `Making request to ${this.apiLinterUrl}/supported-rules`
-            )
+        return this.execute(
+            'listRules',
+            'listing rules',
+            async () => {
+                this.logger?.debug(
+                    `Making request to ${this.apiLinterUrl}/supported-rules`
+                )
 
-            const response = await axios.get(
-                `${this.apiLinterUrl}/supported-rules?isActive=${isActive}`,
-                this.requestConfig
-            )
+                const response = await axios.get(
+                    `${this.apiLinterUrl}/supported-rules?isActive=${isActive}`,
+                    { ...this.requestConfig, signal }
+                )
 
-            let rules: Rule[] = []
-            // Check if response.data has a rules property and it's an array
-            if (
-                response.data &&
-                response.data.rules &&
-                Array.isArray(response.data.rules)
-            ) {
-                // Access the rules array properly
-                rules = response.data.rules.map((rule: ZallyRule) => ({
-                    ...rule,
-                    isActive: rule.is_active,
-                }))
-            }
+                let rules: Rule[] = []
+                // Check if response.data has a rules property and it's an array
+                if (
+                    response.data &&
+                    response.data.rules &&
+                    Array.isArray(response.data.rules)
+                ) {
+                    // Access the rules array properly
+                    rules = response.data.rules.map((rule: ZallyRule) => ({
+                        ...rule,
+                        isActive: rule.is_active,
+                    }))
+                }
 
-            this.logger?.debug(`Retrieved ${rules.length} rules`)
-            return rules
-        })
+                this.logger?.debug(`Retrieved ${rules.length} rules`)
+                return rules
+            },
+            { signal }
+        )
     }
 
     /**
      * Validates an API specification against the linter's active rules with resilience features
      * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
      * @param ignoreRuleIds - Optional rule IDs (rule codes, e.g. "215") to skip; sent to Zally as `ignore_rules`
+     * @param signal - Aborted when the caller gives up: cancels the request
+     *   and the retries, and the call fails with RequestCancelledError
      * @returns Promise with validation results containing any issues found
      */
     async validateSpec(
         specContent: string,
-        ignoreRuleIds?: string[]
+        ignoreRuleIds?: string[],
+        signal?: AbortSignal
     ): Promise<LinterResult> {
         this.logger?.debug('Validating API specification', {
             specLength: specContent.length,
@@ -160,6 +173,7 @@ export class ApiLinterHTTPClient {
                     },
                     {
                         ...this.requestConfig,
+                        signal,
                         headers: {
                             'Content-Type': 'application/json',
                         },
@@ -172,7 +186,8 @@ export class ApiLinterHTTPClient {
                 })
 
                 return result
-            }
+            },
+            { signal }
         )
     }
 
@@ -207,16 +222,27 @@ export class ApiLinterHTTPClient {
      * trace it gets an `apilinter.<operation>` span that groups the HTTP
      * attempts and records how many there were (and the circuit breaker
      * state), and its duration and outcome go to the `apilinter` metrics.
+     *
+     * Once `signal` aborts, the request in flight is cancelled, no retry
+     * starts and the call fails with RequestCancelledError: outcome
+     * `cancelled`, not counted by the circuit breaker.
+     *
+     * Failures are logged at debug level only: the caller logs the outcome
+     * of the call once, with the reference it gives the client.
      * @param operation - Operation name, for logs, spans and the resilience helpers
      * @param description - What the request does, for error messages
      * @param request - One attempt of the request
      * @param options.resilient - Use the circuit breaker and retries (default: true)
+     * @param options.signal - Aborted when the caller gives up
      */
     private execute<T>(
         operation: string,
         description: string,
         request: () => Promise<T>,
-        { resilient = true }: { resilient?: boolean } = {}
+        {
+            resilient = true,
+            signal,
+        }: { resilient?: boolean; signal?: AbortSignal } = {}
     ): Promise<T> {
         return withSpan(
             `apilinter.${operation}`,
@@ -239,36 +265,43 @@ export class ApiLinterHTTPClient {
                     try {
                         return await request()
                     } catch (error) {
-                        throw this.toApiLinterError(error, description)
+                        throw this.toApiLinterError(error, description, signal)
                     }
                 }
                 try {
                     if (!resilient) {
+                        signal?.throwIfAborted()
                         return await attempt()
                     }
                     return await this.circuitBreaker.execute(
                         () =>
                             this.retryManager.executeWithRetry(
                                 attempt,
-                                operation
+                                operation,
+                                signal
                             ),
-                        operation
+                        operation,
+                        signal
                     )
                 } catch (error) {
                     const apiLinterError = this.toApiLinterError(
                         error,
-                        description
+                        description,
+                        signal
                     )
                     errorType = apiLinterError.name
-                    if (isUpstreamFailure(apiLinterError)) {
+                    if (apiLinterError instanceof RequestCancelledError) {
+                        outcome = 'cancelled'
+                    } else if (isUpstreamFailure(apiLinterError)) {
                         outcome = 'failure'
-                        this.logger?.error(`Error ${description}`, { error })
                     } else {
                         outcome = 'rejected'
-                        this.logger?.warn(`Request rejected ${description}`, {
-                            error: apiLinterError.message,
-                        })
                     }
+                    this.logger?.debug(`Call to Zally ended: ${outcome}`, {
+                        operation,
+                        attempts,
+                        error: apiLinterError.message,
+                    })
                     throw apiLinterError
                 } finally {
                     span?.setAttribute('apilinter.attempts', attempts)
@@ -341,13 +374,20 @@ export class ApiLinterHTTPClient {
     /**
      * Converts an error from a Zally request, or from the circuit breaker,
      * into an ApiLinter error. ApiLinter errors pass through unchanged.
+     * Once the caller's signal is aborted, any error becomes a
+     * RequestCancelledError: whatever ended the call, the caller gave up.
      * @param error - The caught error
      * @param operation - What the request does, for the message
+     * @param signal - The caller's signal
      */
     private toApiLinterError(
         error: unknown,
-        operation: string
+        operation: string,
+        signal?: AbortSignal
     ): ApiLinterServerError {
+        if (signal?.aborted && !(error instanceof RequestCancelledError)) {
+            return new RequestCancelledError(`Cancelled when ${operation}`)
+        }
         if (error instanceof ApiLinterServerError) {
             return error
         }
@@ -389,11 +429,8 @@ export class ApiLinterHTTPClient {
             )
         }
 
-        // If it's an error from our circuit breaker, wrap it
-        if (
-            error instanceof Error &&
-            error.message.includes('Circuit breaker')
-        ) {
+        // The circuit breaker failed the call fast
+        if (error instanceof CircuitOpenError) {
             return new ApiLinterServerNetworkError(
                 `Service unavailable when ${operation}: ${error.message}`
             )

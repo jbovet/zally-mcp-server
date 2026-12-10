@@ -86,14 +86,23 @@ Environment variables:
 | `APILINTER_MAX_RETRIES` | `3` | Retry attempts when the API Linter fails (unreachable, 5xx, 408, 429). Rejected requests (4xx, a specification it cannot parse) are not retried |
 | `APILINTER_INITIAL_DELAY` / `APILINTER_MAX_DELAY` | `500` / `5000` | Retry backoff bounds, in ms |
 | `APILINTER_FAILURE_THRESHOLD` | `5` | Consecutive API Linter failures that open the circuit breaker. Rejected requests do not count |
-| `APILINTER_RESET_TIMEOUT` | `30000` | Time before the open circuit is retried, in ms |
+| `APILINTER_RESET_TIMEOUT` | `30000` | Time before the open circuit is retried, in ms. The circuit then lets one trial call through; until it ends, the other calls fail fast as if the circuit were still open |
 | `HEALTH_CHECK_INTERVAL` / `HEALTH_CHECK_TIMEOUT` | `60000` / `5000` | Health check interval and initial check timeout, in ms |
 | `HEALTH_CHECK_REQUEST_TIMEOUT` | `2000` | Timeout of the single request a health check sends to Zally, in ms. Health checks are not retried and skip the circuit breaker, so `/health` answers within this time; keep it below your probe's timeout (3 s in the Docker `HEALTHCHECK`) |
 | `RULES_CACHE_TTL_MS` | `300000` | How long the rule set is cached for `list_rules`, `get_rule_categories` and the resources, in ms. `0` disables the cache. Health checks always ask Zally |
+| `SHUTDOWN_TIMEOUT_MS` | `5000` | How long requests in flight get to finish after `SIGTERM` or `SIGINT`, in ms. See [Shutdown](#shutdown) |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `http` or `debug` |
 | `NODE_ENV` | `development` | `production` writes one JSON object per log line; `development` and `test` write readable console lines |
 
 `/health` answers `503` while Zally is unreachable. Use it as a readiness probe rather than a liveness probe: restarting this server does not bring Zally back.
+
+A failed call to Zally is logged once, at error level, with the reference the MCP client gets in its error; the retries and intermediate steps are logged at `debug` level.
+
+### Shutdown
+
+On `SIGTERM` or `SIGINT` the HTTP server stops accepting connections and lets the requests in flight finish, for up to `SHUTDOWN_TIMEOUT_MS`. Keep-alive connections close as soon as they are idle. Past that deadline the remaining requests are aborted, with their calls to Zally and the retries, then telemetry is flushed (for at most 2 s) and the process exits. It exits at most `SHUTDOWN_TIMEOUT_MS` + 2 s after the signal: keep that below the grace period of your orchestrator (10 s for `docker stop`, 30 s by default on Kubernetes).
+
+A request is also aborted when its MCP client disconnects or cancels it: the call to Zally in flight is cancelled and no retry starts. A cancelled call does not count as a Zally failure for the circuit breaker or the metrics (outcome `cancelled`, see [Golden signals](#golden-signals)).
 
 ### Security
 
@@ -204,7 +213,7 @@ The four golden signals, in Prometheus (`/metrics`) and OpenTelemetry:
 
 The Prometheus duration histograms share their buckets: 10, 25, 50, 100 and 250 ms, then 0.5, 1, 2.5, 5, 10 and 30 s, so the 20-150 ms a validation usually takes falls across several of them. The OpenTelemetry runtime metrics are exported whenever metrics are, so OTLP-only deployments and stdio, which has no `/metrics`, have a saturation signal too.
 
-Tool calls and API linter calls end in one of three outcomes: `success`, `rejected` (the request was refused, e.g. a specification that is not valid YAML or JSON: the caller's problem) or `failure` (Zally unreachable or failing, the circuit open, or a bug). Alert on `failure`, not on `rejected`. For example, the share of failed tool calls and an open circuit:
+Tool calls and API linter calls end in one of four outcomes: `success`, `rejected` (the request was refused, e.g. a specification that is not valid YAML or JSON: the caller's problem), `failure` (Zally unreachable or failing, the circuit open, or a bug) or `cancelled` (the MCP client disconnected or cancelled the request, or the server aborted it at the [shutdown](#shutdown) deadline: no verdict on Zally, and the circuit breaker ignores it). Alert on `failure`, not on `rejected` or `cancelled`. For example, the share of failed tool calls and an open circuit:
 
 ```promql
 sum(rate(mcp_tool_invocations_total{status="failure"}[5m])) / sum(rate(mcp_tool_invocations_total[5m]))

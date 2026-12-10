@@ -11,7 +11,11 @@ import { z } from 'zod'
 import { ApiLinterService } from './apiLinterService'
 import { AppLogger } from '../utils/logger'
 import { Metrics } from '../utils/metrics'
-import { isUpstreamFailure, toPublicErrorMessage } from '../utils/errors'
+import {
+    isUpstreamFailure,
+    RequestCancelledError,
+    toPublicErrorMessage,
+} from '../utils/errors'
 import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { VERSION } from '../version'
 
@@ -226,17 +230,30 @@ export class McpService {
      * Gets the (cached) rule set for a resource request. Failures become a
      * protocol error with a public message and a reference to the log entry,
      * like tool errors.
+     * @param signal - The MCP request's signal: aborted when the client
+     *   cancels the request or disconnects
      */
-    private async loadRules(operation: string): Promise<Rule[]> {
+    private async loadRules(
+        operation: string,
+        signal: AbortSignal
+    ): Promise<Rule[]> {
         try {
-            return await this.apiLinterService.getCachedLintingRules()
+            return await this.apiLinterService.getCachedLintingRules(signal)
         } catch (error) {
             const reference = randomUUID()
-            this.logger.error(`Error in ${operation}`, {
-                requestId: reference,
-                error: error instanceof Error ? error.message : String(error),
-                stack: error instanceof Error ? error.stack : undefined,
-            })
+            if (error instanceof RequestCancelledError) {
+                this.logger.info(`${operation} cancelled`, {
+                    requestId: reference,
+                })
+            } else {
+                this.logger.error(`Error in ${operation}`, {
+                    requestId: reference,
+                    errorType: error instanceof Error ? error.name : undefined,
+                    error:
+                        error instanceof Error ? error.message : String(error),
+                    stack: error instanceof Error ? error.stack : undefined,
+                })
+            }
             throw new ProtocolError(
                 ProtocolErrorCode.InternalError,
                 `${operation} failed: ${toPublicErrorMessage(error)} (reference: ${reference})`
@@ -266,8 +283,11 @@ export class McpService {
                 mimeType: 'application/json',
                 cacheHint,
             },
-            async (uri) => {
-                const rules = await this.loadRules('Reading rules')
+            async (uri, ctx) => {
+                const rules = await this.loadRules(
+                    'Reading rules',
+                    ctx.mcpReq.signal
+                )
                 return {
                     contents: [
                         {
@@ -292,10 +312,12 @@ export class McpService {
             new ResourceTemplate(`${RULES_URI}/{code}`, {
                 // Listing must not fail the whole resources/list (which also
                 // carries zally://rules) when Zally is down.
-                list: async () => {
+                list: async (ctx) => {
                     try {
                         const rules =
-                            await this.apiLinterService.getCachedLintingRules()
+                            await this.apiLinterService.getCachedLintingRules(
+                                ctx.mcpReq.signal
+                            )
                         return {
                             resources: rules.map((rule) => ({
                                 uri: ruleUri(rule.code),
@@ -308,12 +330,15 @@ export class McpService {
                             })),
                         }
                     } catch (error) {
-                        this.logger.warn('Could not list rule resources', {
-                            error:
-                                error instanceof Error
-                                    ? error.message
-                                    : String(error),
-                        })
+                        // A cancelled listing gets no answer: nothing to report
+                        if (!(error instanceof RequestCancelledError)) {
+                            this.logger.warn('Could not list rule resources', {
+                                error:
+                                    error instanceof Error
+                                        ? error.message
+                                        : String(error),
+                            })
+                        }
                         return { resources: [] }
                     }
                 },
@@ -338,9 +363,12 @@ export class McpService {
                 mimeType: 'text/markdown',
                 cacheHint,
             },
-            async (uri, variables) => {
+            async (uri, variables, ctx) => {
                 const code = [variables.code].flat()[0] ?? ''
-                const rules = await this.loadRules('Reading rule')
+                const rules = await this.loadRules(
+                    'Reading rule',
+                    ctx.mcpReq.signal
+                )
                 const rule = rules.find((candidate) => candidate.code === code)
                 if (!rule) {
                     throw new ResourceNotFoundError(
@@ -365,6 +393,11 @@ export class McpService {
      * Runs a tool handler with shared logging, metrics and error handling.
      * Errors are returned as tool execution errors (`isError: true`), so the
      * model can see them and react, instead of protocol errors.
+     *
+     * Each call logs its outcome once: a failure at error level with the
+     * reference the client gets, a rejection as a warning, a cancellation
+     * (the client cancelled the request or disconnected, or the server
+     * aborted it on shutdown) at info level, with the `cancelled` outcome.
      */
     private async runTool(
         toolName: string,
@@ -386,17 +419,26 @@ export class McpService {
             })
             return result
         } catch (error) {
-            const upstreamFailure = isUpstreamFailure(error)
+            const cancelled = error instanceof RequestCancelledError
+            const upstreamFailure = !cancelled && isUpstreamFailure(error)
             // A refused request (e.g. an invalid specification) is the
-            // caller's problem, not an outage: keep it out of the error rate
+            // caller's problem, and a cancelled one says nothing about the
+            // linter: keep both out of the error rate
             Metrics.recordMcpTool(
                 toolName,
-                upstreamFailure ? 'failure' : 'rejected',
+                cancelled
+                    ? 'cancelled'
+                    : upstreamFailure
+                      ? 'failure'
+                      : 'rejected',
                 Date.now() - startTime
             )
-            if (upstreamFailure) {
+            if (cancelled) {
+                this.logger.info(`${toolName} cancelled`, { requestId })
+            } else if (upstreamFailure) {
                 this.logger.error(`Error in ${toolName}`, {
                     requestId,
+                    errorType: error instanceof Error ? error.name : undefined,
                     error:
                         error instanceof Error ? error.message : String(error),
                     stack: error instanceof Error ? error.stack : undefined,
@@ -425,17 +467,21 @@ export class McpService {
     /**
      * Lints a specification with every active rule except the ignored ones.
      * @param ignoreRuleCodes - Rule codes to ignore, without duplicates
+     * @param signal - The MCP request's signal: aborted when the client
+     *   cancels the request or disconnects
      */
     private lint(
         spec: string,
-        ignoreRuleCodes: string[]
+        ignoreRuleCodes: string[],
+        signal: AbortSignal
     ): Promise<LinterResult> {
         return ignoreRuleCodes.length > 0
             ? this.apiLinterService.validateSpecificationIgnoringRules(
                   spec,
-                  ignoreRuleCodes
+                  ignoreRuleCodes,
+                  signal
               )
-            : this.apiLinterService.validateSpecification(spec)
+            : this.apiLinterService.validateSpecification(spec, signal)
     }
 
     /**
@@ -467,7 +513,7 @@ export class McpService {
                 outputSchema: validationOutputSchema,
                 annotations: READ_ONLY_ANNOTATIONS,
             },
-            async ({ spec, ignoreRuleCodes, ruleIds }) => {
+            async ({ spec, ignoreRuleCodes, ruleIds }, ctx) => {
                 if (ruleIds?.length) {
                     this.logger.warn(
                         'validate_api_specification received deprecated ruleIds; use ignoreRuleCodes',
@@ -489,7 +535,11 @@ export class McpService {
                         ignoredRuleCount: ignored.length,
                     },
                     async () => {
-                        const results = await this.lint(spec, ignored)
+                        const results = await this.lint(
+                            spec,
+                            ignored,
+                            ctx.mcpReq.signal
+                        )
 
                         const structured = {
                             violationsCount: results.violations.length,
@@ -524,10 +574,12 @@ export class McpService {
                 outputSchema: listRulesOutputSchema,
                 annotations: READ_ONLY_ANNOTATIONS,
             },
-            async () =>
+            async (ctx) =>
                 this.runTool('list_rules', {}, async () => {
                     const rules =
-                        await this.apiLinterService.getCachedLintingRules()
+                        await this.apiLinterService.getCachedLintingRules(
+                            ctx.mcpReq.signal
+                        )
                     const structured = {
                         count: rules.length,
                         rules: rules.map(toRuleOutput),
@@ -573,7 +625,7 @@ export class McpService {
                 outputSchema: qualityScoreOutputSchema,
                 annotations: READ_ONLY_ANNOTATIONS,
             },
-            async ({ spec, ignoreRuleCodes }) => {
+            async ({ spec, ignoreRuleCodes }, ctx) => {
                 const ignored = [...new Set(ignoreRuleCodes ?? [])]
                 return this.runTool(
                     'calculate_api_quality_score',
@@ -582,7 +634,11 @@ export class McpService {
                         ignoredRuleCount: ignored.length,
                     },
                     async () => {
-                        const results = await this.lint(spec, ignored)
+                        const results = await this.lint(
+                            spec,
+                            ignored,
+                            ctx.mcpReq.signal
+                        )
                         const score = calculateQualityScore(results.violations)
                         this.logger.debug('Quality score calculated', {
                             score,
@@ -611,10 +667,12 @@ export class McpService {
                 outputSchema: categoriesOutputSchema,
                 annotations: READ_ONLY_ANNOTATIONS,
             },
-            async () =>
+            async (ctx) =>
                 this.runTool('get_rule_categories', {}, async () => {
                     const rules =
-                        await this.apiLinterService.getCachedLintingRules()
+                        await this.apiLinterService.getCachedLintingRules(
+                            ctx.mcpReq.signal
+                        )
 
                     const ruleCounts = new Map<string, number>()
                     for (const rule of rules) {

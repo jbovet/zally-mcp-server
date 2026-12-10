@@ -22,6 +22,7 @@ import {
     ApiLinterServerApiError,
     ApiLinterServerNetworkError,
     InvalidSpecificationError,
+    RequestCancelledError,
 } from '../utils/errors'
 
 jest.mock('../utils/metrics', () => ({
@@ -172,7 +173,8 @@ describe('McpService', () => {
             })
 
             expect(linter.validateSpecification).toHaveBeenCalledWith(
-                'openapi: 3.0.0'
+                'openapi: 3.0.0',
+                expect.any(AbortSignal)
             )
             expect(
                 linter.validateSpecificationIgnoringRules
@@ -207,7 +209,11 @@ describe('McpService', () => {
 
             expect(
                 linter.validateSpecificationIgnoringRules
-            ).toHaveBeenCalledWith('{}', ['129', '134'])
+            ).toHaveBeenCalledWith(
+                '{}',
+                ['129', '134'],
+                expect.any(AbortSignal)
+            )
             expect(linter.validateSpecification).not.toHaveBeenCalled()
             expect(logger.warn).not.toHaveBeenCalled()
             expect(result.structuredContent).toEqual({
@@ -228,7 +234,7 @@ describe('McpService', () => {
 
             expect(
                 linter.validateSpecificationIgnoringRules
-            ).toHaveBeenCalledWith('{}', ['129'])
+            ).toHaveBeenCalledWith('{}', ['129'], expect.any(AbortSignal))
             expect(logger.warn).toHaveBeenCalledWith(
                 expect.stringContaining('deprecated ruleIds'),
                 { ruleIds: ['129'] }
@@ -251,7 +257,11 @@ describe('McpService', () => {
 
             expect(
                 linter.validateSpecificationIgnoringRules
-            ).toHaveBeenCalledWith('{}', ['129', '134', '215'])
+            ).toHaveBeenCalledWith(
+                '{}',
+                ['129', '134', '215'],
+                expect.any(AbortSignal)
+            )
         })
 
         it('validates with all rules when the ignore lists are empty', async () => {
@@ -262,7 +272,10 @@ describe('McpService', () => {
                 arguments: { spec: '{}', ignoreRuleCodes: [], ruleIds: [] },
             })
 
-            expect(linter.validateSpecification).toHaveBeenCalledWith('{}')
+            expect(linter.validateSpecification).toHaveBeenCalledWith(
+                '{}',
+                expect.any(AbortSignal)
+            )
             expect(
                 linter.validateSpecificationIgnoringRules
             ).not.toHaveBeenCalled()
@@ -509,6 +522,86 @@ describe('McpService', () => {
         })
     })
 
+    describe('cancellation', () => {
+        /** Resolves once `condition` holds (polls every 5 ms, up to 2 s). */
+        async function eventually(condition: () => boolean) {
+            for (let i = 0; i < 400 && !condition(); i++) {
+                await new Promise((resolve) => setTimeout(resolve, 5))
+            }
+            expect(condition()).toBe(true)
+        }
+
+        /**
+         * Makes a linter method hang until its signal aborts, then fail as
+         * the HTTP client does. Returns the signal it was given.
+         */
+        function hangUntilAborted(method: unknown) {
+            let received: AbortSignal | undefined
+            ;(method as jest.Mock).mockImplementation((...args: unknown[]) => {
+                received = args.find(
+                    (arg): arg is AbortSignal => arg instanceof AbortSignal
+                )
+                return new Promise((_, reject) =>
+                    received?.addEventListener('abort', () =>
+                        reject(new RequestCancelledError('Cancelled'))
+                    )
+                )
+            })
+            return () => received
+        }
+
+        beforeEach(() => jest.mocked(Metrics.recordMcpTool).mockClear())
+
+        it('aborts the linter call when the client cancels a tool call', async () => {
+            const signal = hangUntilAborted(linter.validateSpecification)
+            const caller = new AbortController()
+
+            const call = client.callTool(
+                {
+                    name: 'validate_api_specification',
+                    arguments: { spec: '{}' },
+                },
+                { signal: caller.signal }
+            )
+            await eventually(() => signal() !== undefined)
+            expect(signal()?.aborted).toBe(false)
+            caller.abort()
+
+            await expect(call).rejects.toThrow()
+            await eventually(() => signal()?.aborted === true)
+            await eventually(
+                () => jest.mocked(Metrics.recordMcpTool).mock.calls.length > 0
+            )
+            // Not an outage: its own outcome, and no error log line
+            expect(Metrics.recordMcpTool).toHaveBeenCalledWith(
+                'validate_api_specification',
+                'cancelled',
+                expect.any(Number)
+            )
+            expect(logger.info).toHaveBeenCalledWith(
+                'validate_api_specification cancelled',
+                { requestId: expect.any(String) }
+            )
+            expect(logger.error).not.toHaveBeenCalled()
+        })
+
+        it('aborts the rules request when the client cancels a resource read', async () => {
+            const signal = hangUntilAborted(linter.getCachedLintingRules)
+            const caller = new AbortController()
+
+            const read = client.readResource(
+                { uri: 'zally://rules' },
+                { signal: caller.signal }
+            )
+            await eventually(() => signal() !== undefined)
+            caller.abort()
+
+            await expect(read).rejects.toThrow()
+            await eventually(() => signal()?.aborted === true)
+            expect(logger.error).not.toHaveBeenCalled()
+        })
+    })
+
     describe('OpenTelemetry', () => {
         let tracing: TestTracing
 
@@ -647,7 +740,10 @@ describe('McpService', () => {
             })
             const [text] = result.content as Array<{ text: string }>
             expect(text.text).toContain('5/10 (Poor)')
-            expect(linter.validateSpecification).toHaveBeenCalledWith('{}')
+            expect(linter.validateSpecification).toHaveBeenCalledWith(
+                '{}',
+                expect.any(AbortSignal)
+            )
             expect(
                 linter.validateSpecificationIgnoringRules
             ).not.toHaveBeenCalled()
@@ -666,7 +762,7 @@ describe('McpService', () => {
 
             expect(
                 linter.validateSpecificationIgnoringRules
-            ).toHaveBeenCalledWith('{}', ['129'])
+            ).toHaveBeenCalledWith('{}', ['129'], expect.any(AbortSignal))
             expect(linter.validateSpecification).not.toHaveBeenCalled()
             expect(result.structuredContent).toMatchObject({
                 value: 7,
@@ -683,7 +779,10 @@ describe('McpService', () => {
                 arguments: { spec: '{}', ignoreRuleCodes: [] },
             })
 
-            expect(linter.validateSpecification).toHaveBeenCalledWith('{}')
+            expect(linter.validateSpecification).toHaveBeenCalledWith(
+                '{}',
+                expect.any(AbortSignal)
+            )
             expect(
                 linter.validateSpecificationIgnoringRules
             ).not.toHaveBeenCalled()

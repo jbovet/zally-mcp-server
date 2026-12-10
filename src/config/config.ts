@@ -46,6 +46,11 @@ export interface Config {
     }
     /** How long the Zally rule set is cached for tools and resources, in ms. */
     rulesCacheTtlMs: number
+    /**
+     * How long requests in flight get to finish after SIGTERM or SIGINT, in
+     * ms, before they are aborted.
+     */
+    shutdownTimeoutMs: number
 }
 
 /**
@@ -272,6 +277,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
             token: env.METRICS_TOKEN?.trim() || undefined,
         },
         rulesCacheTtlMs: integer('RULES_CACHE_TTL_MS', 300_000),
+        shutdownTimeoutMs: integer('SHUTDOWN_TIMEOUT_MS', 5000),
     }
 
     if (problems.length > 0) {

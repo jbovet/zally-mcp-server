@@ -5,6 +5,7 @@ import { Rule } from '../models/apiLinter'
 import {
     ApiLinterServerNetworkError,
     InvalidSpecificationError,
+    RequestCancelledError,
 } from '../utils/errors'
 
 const rule = (code: string): Rule => ({
@@ -97,6 +98,74 @@ describe('ApiLinterService.getCachedLintingRules', () => {
         expect(getRules).toHaveBeenCalledTimes(2)
     })
 
+    describe('cancellation', () => {
+        /** getRules answers when `answer` is called; `signals` are its signals. */
+        let answer: (rules: Rule[]) => void
+        let signals: AbortSignal[]
+
+        beforeEach(() => {
+            signals = []
+            getRules.mockImplementation(
+                (_isActive: boolean, signal: AbortSignal) => {
+                    signals.push(signal)
+                    return new Promise<Rule[]>((resolve, reject) => {
+                        answer = resolve
+                        signal.addEventListener('abort', () =>
+                            reject(new RequestCancelledError('cancelled'))
+                        )
+                    })
+                }
+            )
+        })
+
+        it('lets a caller give up while the others keep waiting', async () => {
+            const linter = service(60_000)
+            const leaving = new AbortController()
+
+            const gaveUp = linter.getCachedLintingRules(leaving.signal)
+            const waits = linter.getCachedLintingRules()
+            leaving.abort()
+
+            await expect(gaveUp).rejects.toBeInstanceOf(RequestCancelledError)
+            expect(signals[0].aborted).toBe(false)
+            answer([rule('101')])
+            await expect(waits).resolves.toEqual([rule('101')])
+            expect(getRules).toHaveBeenCalledTimes(1)
+        })
+
+        it('cancels the shared request once every caller gave up', async () => {
+            const linter = service(60_000)
+            const first = new AbortController()
+            const second = new AbortController()
+
+            const calls = [
+                linter.getCachedLintingRules(first.signal),
+                linter.getCachedLintingRules(second.signal),
+            ]
+            first.abort()
+            expect(signals[0].aborted).toBe(false)
+            second.abort()
+
+            for (const call of calls) {
+                await expect(call).rejects.toBeInstanceOf(RequestCancelledError)
+            }
+            expect(signals[0].aborted).toBe(true)
+
+            // The next caller starts a new request instead of joining it
+            const next = linter.getCachedLintingRules()
+            expect(getRules).toHaveBeenCalledTimes(2)
+            answer([rule('102')])
+            await expect(next).resolves.toEqual([rule('102')])
+        })
+
+        it('does not ask Zally for a caller that already gave up', async () => {
+            await expect(
+                service(60_000).getCachedLintingRules(AbortSignal.abort())
+            ).rejects.toBeInstanceOf(RequestCancelledError)
+            expect(getRules).not.toHaveBeenCalled()
+        })
+    })
+
     it('leaves getLintingRules uncached', async () => {
         const linter = service(60_000)
 
@@ -131,7 +200,7 @@ describe('ApiLinterService validation errors', () => {
         expect(logger.error).not.toHaveBeenCalled()
     })
 
-    it('logs failures of the API linter as errors', async () => {
+    it('leaves the error log line of a failure to the MCP layer', async () => {
         validateSpecification.mockRejectedValue(
             new ApiLinterServerNetworkError('ECONNREFUSED')
         )
@@ -139,10 +208,26 @@ describe('ApiLinterService validation errors', () => {
         await expect(
             service.validateSpecification('openapi: 3.0.0')
         ).rejects.toThrow('ECONNREFUSED')
-        expect(logger.error).toHaveBeenCalledWith(
+        expect(logger.error).not.toHaveBeenCalled()
+        expect(logger.debug).toHaveBeenCalledWith(
             'Error validating API specification',
-            expect.anything()
+            { error: 'ECONNREFUSED' }
         )
+    })
+
+    it('passes the caller signal to the repository', async () => {
+        validateSpecification.mockResolvedValue({ violations: [] })
+        const { signal } = new AbortController()
+
+        await service.validateSpecification('{}', signal).catch(() => {})
+        await service
+            .validateSpecificationIgnoringRules('{}', ['129'], signal)
+            .catch(() => {})
+
+        expect(validateSpecification.mock.calls).toEqual([
+            ['{}', undefined, signal],
+            ['{}', ['129'], signal],
+        ])
     })
 })
 

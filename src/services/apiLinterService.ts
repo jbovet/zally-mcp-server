@@ -1,7 +1,16 @@
 import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { ApiLinterRepository } from '../repositories/apiLinterRepository'
 import { AppLogger } from '../utils/logger'
-import { isUpstreamFailure } from '../utils/errors'
+import { RequestCancelledError } from '../utils/errors'
+
+/** An upstream request that concurrent callers share. */
+interface SharedRequest<T> {
+    promise: Promise<T>
+    /** Cancels the request: only once no caller waits for it any more. */
+    controller: AbortController
+    /** Callers still waiting for the result. */
+    waiters: number
+}
 
 /** A group of violations in {@link ApiLinterService.formatLinterResults}. */
 interface ViolationGroup {
@@ -59,7 +68,7 @@ export class ApiLinterService {
     /** How long the rule set is cached for MCP clients, in ms (0: no cache). */
     readonly rulesCacheTtlMs: number
     private rulesCache?: { rules: Rule[]; expiresAt: number }
-    private rulesInFlight?: Promise<Rule[]>
+    private rulesInFlight?: SharedRequest<Rule[]>
 
     /**
      * Creates a new ApiLinterServer service.
@@ -81,9 +90,13 @@ export class ApiLinterService {
     /**
      * Validates an API specification against all active linting rules
      * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
+     * @param signal - Aborted when the caller gives up
      * @returns Promise with validation results containing any issues found
      */
-    async validateSpecification(specContent: string): Promise<LinterResult> {
+    async validateSpecification(
+        specContent: string,
+        signal?: AbortSignal
+    ): Promise<LinterResult> {
         this.logger.info('Validating API specification against active rules')
         this.logger.debug('Specification length', {
             length: specContent.length,
@@ -94,10 +107,11 @@ export class ApiLinterService {
             const openApiVersion = this.detectOpenApiVersion(specContent)
             this.logger.debug('Detected OpenAPI version', { openApiVersion })
 
-            const result =
-                await this.apiLinterRepository.validateSpecification(
-                    specContent
-                )
+            const result = await this.apiLinterRepository.validateSpecification(
+                specContent,
+                undefined,
+                signal
+            )
 
             // Log violation summary by type
             const violationSummary: Record<string, number> = {}
@@ -113,12 +127,11 @@ export class ApiLinterService {
 
             return result
         } catch (error) {
-            if (isUpstreamFailure(error)) {
-                this.logger.error('Error validating API specification', {
-                    error,
-                    stack: error instanceof Error ? error.stack : undefined,
-                })
-            }
+            // Debug only: the MCP layer logs the failure once, with the
+            // reference it gives the client.
+            this.logger.debug('Error validating API specification', {
+                error: error instanceof Error ? error.message : error,
+            })
             throw error
         }
     }
@@ -128,11 +141,13 @@ export class ApiLinterService {
      * the given ones
      * @param specContent - The API specification content (OpenAPI/Swagger JSON or YAML)
      * @param ignoreRuleIds - Rule IDs (rule codes, e.g. "215") to skip
+     * @param signal - Aborted when the caller gives up
      * @returns Promise with validation results containing any issues found
      */
     async validateSpecificationIgnoringRules(
         specContent: string,
-        ignoreRuleIds: string[]
+        ignoreRuleIds: string[],
+        signal?: AbortSignal
     ): Promise<LinterResult> {
         this.logger.info('Validating API specification ignoring rules', {
             ignoredRuleCount: ignoreRuleIds.length,
@@ -146,7 +161,8 @@ export class ApiLinterService {
         try {
             const result = await this.apiLinterRepository.validateSpecification(
                 specContent,
-                ignoreRuleIds
+                ignoreRuleIds,
+                signal
             )
 
             // Log areas with most violations
@@ -163,27 +179,26 @@ export class ApiLinterService {
 
             return result
         } catch (error) {
-            if (isUpstreamFailure(error)) {
-                this.logger.error('Error validating API specification', {
-                    error,
-                    ignoredRuleCount: ignoreRuleIds.length,
-                    stack: error instanceof Error ? error.stack : undefined,
-                })
-            }
+            // Debug only: the MCP layer logs the failure once, with the
+            // reference it gives the client.
+            this.logger.debug('Error validating API specification', {
+                error: error instanceof Error ? error.message : error,
+                ignoredRuleCount: ignoreRuleIds.length,
+            })
             throw error
         }
     }
 
     /**
-     * Gets all available linting rules
-     * @param isActive - Whether to filter for active rules only
+     * Gets the active linting rules
+     * @param signal - Aborted when the caller gives up
      * @returns Promise with an array of Rules
      */
-    async getLintingRules(): Promise<Rule[]> {
+    async getLintingRules(signal?: AbortSignal): Promise<Rule[]> {
         this.logger.info('Getting linting rules')
 
         try {
-            const rules = await this.apiLinterRepository.getRules(true)
+            const rules = await this.apiLinterRepository.getRules(true, signal)
 
             // Group rules by type for better insights
             const rulesByType: Record<string, number> = {}
@@ -198,9 +213,10 @@ export class ApiLinterService {
 
             return rules
         } catch (error) {
-            this.logger.error('Error getting linting rules', {
-                error,
-                stack: error instanceof Error ? error.stack : undefined,
+            // Debug only: the MCP layer logs the failure once, with the
+            // reference it gives the client.
+            this.logger.debug('Error getting linting rules', {
+                error: error instanceof Error ? error.message : error,
             })
             throw error
         }
@@ -224,26 +240,87 @@ export class ApiLinterService {
      * requests. Concurrent callers share one upstream request, and failures
      * are not cached. Health checks use {@link checkAvailability}, which
      * always asks Zally.
+     * @param signal - Aborted when the caller gives up. The caller stops
+     *   waiting at once (RequestCancelledError); the shared request is
+     *   cancelled only when every caller waiting for it has given up.
      */
-    async getCachedLintingRules(): Promise<Rule[]> {
+    async getCachedLintingRules(signal?: AbortSignal): Promise<Rule[]> {
         if (this.rulesCache && Date.now() < this.rulesCache.expiresAt) {
             return this.rulesCache.rules
         }
+        if (signal?.aborted) {
+            throw new RequestCancelledError('Cancelled when listing rules')
+        }
 
-        this.rulesInFlight ??= this.getLintingRules()
-            .then((rules) => {
-                if (this.rulesCacheTtlMs > 0) {
-                    this.rulesCache = {
-                        rules,
-                        expiresAt: Date.now() + this.rulesCacheTtlMs,
+        let shared = this.rulesInFlight
+        if (!shared) {
+            const controller = new AbortController()
+            const created: SharedRequest<Rule[]> = {
+                controller,
+                waiters: 0,
+                promise: this.getLintingRules(controller.signal)
+                    .then((rules) => {
+                        if (this.rulesCacheTtlMs > 0) {
+                            this.rulesCache = {
+                                rules,
+                                expiresAt: Date.now() + this.rulesCacheTtlMs,
+                            }
+                        }
+                        return rules
+                    })
+                    .finally(() => {
+                        if (this.rulesInFlight === created) {
+                            this.rulesInFlight = undefined
+                        }
+                    }),
+            }
+            shared = this.rulesInFlight = created
+        }
+        return this.waitFor(shared, signal)
+    }
+
+    /**
+     * Waits for a shared request until it settles or `signal` aborts. The
+     * last waiter to give up cancels the request, and a request being
+     * cancelled is not handed to new callers.
+     */
+    private waitFor<T>(
+        shared: SharedRequest<T>,
+        signal?: AbortSignal
+    ): Promise<T> {
+        shared.waiters++
+        return new Promise<T>((resolve, reject) => {
+            let waiting = true
+            /** Stops waiting, once; false if it already had. */
+            const leave = () => {
+                if (!waiting) return false
+                waiting = false
+                shared.waiters--
+                signal?.removeEventListener('abort', onAbort)
+                return true
+            }
+            const onAbort = () => {
+                if (!leave()) return
+                if (shared.waiters === 0) {
+                    if (this.rulesInFlight === shared) {
+                        this.rulesInFlight = undefined
                     }
+                    shared.controller.abort()
                 }
-                return rules
-            })
-            .finally(() => {
-                this.rulesInFlight = undefined
-            })
-        return this.rulesInFlight
+                reject(
+                    new RequestCancelledError('Cancelled when listing rules')
+                )
+            }
+            signal?.addEventListener('abort', onAbort, { once: true })
+            shared.promise.then(
+                (value) => {
+                    if (leave()) resolve(value)
+                },
+                (error) => {
+                    if (leave()) reject(error)
+                }
+            )
+        })
     }
 
     /**
