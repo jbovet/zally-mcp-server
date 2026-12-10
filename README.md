@@ -293,12 +293,12 @@ The MCP server provides the following tools for API Linting (arguments and resul
   - **Circuit Breaker**: Prevents further requests if the API Linter service exceeds failure thresholds
 
 - `calculate_api_quality_score`: Calculates the quality score of an API specification
-  - Parameters: `spec` (API specification content)
+  - Parameters: `spec` (API specification content), `ignoreRuleCodes` (optional rule codes to leave out of the score, the `code` values from `list_rules`, as for `validate_api_specification`)
   - Returns: Quality score with detailed breakdown
 
 - `get_rule_categories`: Retrieves the categories of API Linter rules
   - Parameters: None
-  - Returns: List of rule categories
+  - Returns: One category per rule type (MUST, SHOULD, MAY, HINT), most severe first, with what the type means and its number of rules
 
 ## Resources
 

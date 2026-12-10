@@ -3,6 +3,44 @@ import { ApiLinterRepository } from '../repositories/apiLinterRepository'
 import { AppLogger } from '../utils/logger'
 import { isUpstreamFailure } from '../utils/errors'
 
+/** A group of violations in {@link ApiLinterService.formatLinterResults}. */
+interface ViolationGroup {
+    /** The `violation_type` of the group, in upper case. */
+    type: string
+    icon: string
+    /** What `count` violations of the group are called. */
+    label: (count: number) => string
+}
+
+const plural = (word: string, count: number) => (count > 1 ? `${word}s` : word)
+
+/** The violation types Zally defines, most severe first. */
+const VIOLATION_GROUPS: readonly ViolationGroup[] = [
+    {
+        type: 'MUST',
+        icon: '🔴',
+        label: (n) => `MUST ${plural('violation', n)}`,
+    },
+    {
+        type: 'SHOULD',
+        icon: '🟠',
+        label: (n) => `SHOULD ${plural('violation', n)}`,
+    },
+    {
+        type: 'MAY',
+        icon: '🟡',
+        label: (n) => `MAY ${plural('violation', n)}`,
+    },
+    { type: 'HINT', icon: '🔵', label: (n) => plural('HINT', n) },
+]
+
+/** Violations without a type, or with a type Zally does not define. */
+const OTHER_VIOLATIONS: ViolationGroup = {
+    type: 'OTHER',
+    icon: '⚪',
+    label: (n) => `other ${plural('violation', n)}`,
+}
+
 export interface ApiLinterServiceOptions {
     /**
      * How long {@link ApiLinterService.getCachedLintingRules} keeps the rule
@@ -173,7 +211,7 @@ export class ApiLinterService {
      * with the given timeout, without retries and outside the circuit
      * breaker, so a check never takes longer than `timeoutMs`.
      * @param timeoutMs - Timeout of the request, in ms
-     * @throws ApLinterServerError when the API Linter does not answer
+     * @throws ApiLinterServerError when the API Linter does not answer
      */
     async checkAvailability(timeoutMs: number): Promise<void> {
         await this.apiLinterRepository.checkAvailability(timeoutMs)
@@ -224,64 +262,48 @@ export class ApiLinterService {
             return '✅ API Specification is valid! No issues found.'
         }
 
-        // Start with a header showing the total number of issues
+        // Group violations by type. Every violation lands in exactly one
+        // group, so the listing always matches the count in the header: a
+        // missing or unknown type goes to "other".
+        const byType = new Map<string, Violation[]>(
+            VIOLATION_GROUPS.map((group) => [group.type, []])
+        )
+        const other: Violation[] = []
+        for (const violation of results.violations) {
+            const type = violation.violation_type?.toUpperCase() ?? ''
+            const group = byType.get(type) ?? other
+            group.push(violation)
+        }
+        const groups = [
+            ...VIOLATION_GROUPS.map((group) => ({
+                ...group,
+                violations: byType.get(group.type) ?? [],
+            })),
+            { ...OTHER_VIOLATIONS, violations: other },
+        ]
+
+        this.logger.debug(
+            'Violations grouped by type',
+            Object.fromEntries(
+                groups.map(({ type, violations }) => [type, violations.length])
+            )
+        )
+
+        // A header with the total number of issues, then each non-empty
+        // group: its count, then its violations
         let output = `❌ Found ${results.violations.length} issues in API specification:\n\n`
-
-        // Group violations by type
-        const mustViolations = results.violations.filter(
-            (v) => v.violation_type === 'MUST'
-        )
-        const shouldViolations = results.violations.filter(
-            (v) => v.violation_type === 'SHOULD'
-        )
-        const mayViolations = results.violations.filter(
-            (v) => v.violation_type === 'MAY'
-        )
-        const hintViolations = results.violations.filter(
-            (v) => v.violation_type === 'HINT'
-        )
-
-        this.logger.debug('Violations grouped by type', {
-            mustCount: mustViolations.length,
-            shouldCount: shouldViolations.length,
-            mayCount: mayViolations.length,
-            hintCount: hintViolations.length,
-        })
-
-        // Add MUST violations (critical errors) count and details
-        if (mustViolations.length > 0) {
-            output += `🔴 ${mustViolations.length} MUST violation${mustViolations.length > 1 ? 's' : ''}\n`
-            mustViolations.forEach((violation, index) => {
-                output += this.formatViolation(violation, index + 1)
-            })
-            output += '\n'
-        }
-
-        // Add SHOULD violations (warnings) count and details
-        if (shouldViolations.length > 0) {
-            output += `🟠 ${shouldViolations.length} SHOULD violation${shouldViolations.length > 1 ? 's' : ''}\n`
-            shouldViolations.forEach((violation, index) => {
-                output += this.formatViolation(violation, index + 1)
-            })
-            output += '\n'
-        }
-
-        // Add MAY violations (suggestions) count and details
-        if (mayViolations.length > 0) {
-            output += `🟡 ${mayViolations.length} MAY violation${mayViolations.length > 1 ? 's' : ''}\n`
-            mayViolations.forEach((violation, index) => {
-                output += this.formatViolation(violation, index + 1)
-            })
-            output += '\n'
-        }
-
-        // Add HINT violations (info) count and details
-        if (hintViolations.length > 0) {
-            output += `🔵 ${hintViolations.length} HINT${hintViolations.length > 1 ? 's' : ''}\n`
-            hintViolations.forEach((violation, index) => {
-                output += this.formatViolation(violation, index + 1)
-            })
-        }
+        output += groups
+            .filter(({ violations }) => violations.length > 0)
+            .map(
+                ({ icon, label, violations }) =>
+                    `${icon} ${violations.length} ${label(violations.length)}\n` +
+                    violations
+                        .map((violation, index) =>
+                            this.formatViolation(violation, index + 1)
+                        )
+                        .join('')
+            )
+            .join('\n')
 
         // Add timestamp
         output += `\nValidation timestamp: ${new Date().toISOString()}`

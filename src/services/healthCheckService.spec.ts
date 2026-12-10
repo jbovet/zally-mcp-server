@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { HealthCheckService } from './healthCheckService'
 import { ApiLinterService } from './apiLinterService'
 import { AppLogger } from '../utils/logger'
+import { VERSION } from '../version'
 
 describe('HealthCheckService', () => {
     let healthCheckService: HealthCheckService
@@ -63,6 +66,32 @@ describe('HealthCheckService', () => {
             expect(mockLogger.debug).toHaveBeenCalledWith(
                 'API Linter health check successful'
             )
+        })
+
+        it('reports the version of package.json, also outside npm run', async () => {
+            // `node target/server.js` (as in Docker) sets no npm_package_version
+            const saved = process.env.npm_package_version
+            delete process.env.npm_package_version
+            try {
+                mockApiLinterService.checkAvailability.mockResolvedValue(
+                    undefined
+                )
+
+                const health = await healthCheckService.getHealth()
+
+                const { version } = JSON.parse(
+                    readFileSync(
+                        path.resolve(__dirname, '../../package.json'),
+                        'utf8'
+                    )
+                )
+                expect(health.version).toBe(version)
+                expect(health.version).toBe(VERSION)
+            } finally {
+                if (saved !== undefined) {
+                    process.env.npm_package_version = saved
+                }
+            }
         })
 
         it('should return unhealthy status when API Linter is unavailable', async () => {

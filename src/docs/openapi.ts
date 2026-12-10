@@ -282,7 +282,7 @@ export function createOpenApiDocument() {
                                                         },
                                                         {
                                                             type: 'text',
-                                                            text: '❌ Found 1 issues in API specification:\n\n🔴 1 MUST violation\n  1. [Provide API Identifier] API Identifier should be provided at /info/x-api-id\n\n\nValidation timestamp: 2026-12-10T12:56:37.820Z',
+                                                            text: '❌ Found 1 issues in API specification:\n\n🔴 1 MUST violation\n  1. [Provide API Identifier] API Identifier should be provided at /info/x-api-id\n\nValidation timestamp: 2026-12-10T12:56:37.820Z',
                                                         },
                                                     ],
                                                     structuredContent: {

@@ -6,7 +6,7 @@ What an MCP client sees when it connects to `POST /mcp` (or to the stdio server)
 
 | | |
 | --- | --- |
-| Server | API Linter (Zally): `ApiLinterServer-Integration` 1.0.0 |
+| Server | API Linter (Zally): `ApiLinterServer-Integration` 0.0.1 |
 | Protocol | `2026-07-28`; older clients through `initialize` |
 | Capabilities | `completions`, `prompts`, `resources`, `tools` |
 
@@ -18,7 +18,7 @@ What an MCP client sees when it connects to `POST /mcp` (or to the stdio server)
 | --- | --- |
 | [`validate_api_specification`](#validate_api_specification) | Validates an API specification (OpenAPI/Swagger) against API Linter rules |
 | [`list_rules`](#list_rules) | Lists all available API Linter rules |
-| [`calculate_api_quality_score`](#calculate_api_quality_score) | Calculates a quality score (0-10) for an API specification based on violation severity |
+| [`calculate_api_quality_score`](#calculate_api_quality_score) | Calculates a quality score (0-10) for an API specification based on violation severity. Violations of the rules in ignoreRuleCodes do not count |
 | [`get_rule_categories`](#get_rule_categories) | Get available rule categories and their descriptions |
 
 ### `validate_api_specification`
@@ -73,7 +73,7 @@ None.
 
 ### `calculate_api_quality_score`
 
-**Calculate API quality score.** Calculates a quality score (0-10) for an API specification based on violation severity
+**Calculate API quality score.** Calculates a quality score (0-10) for an API specification based on violation severity. Violations of the rules in ignoreRuleCodes do not count
 
 Annotations: read-only, not destructive, idempotent, closed world.
 
@@ -82,6 +82,7 @@ Annotations: read-only, not destructive, idempotent, closed world.
 | Name | Type | Required | Description |
 | --- | --- | --- | --- |
 | `spec` | `string` | yes | API specification in JSON or YAML format |
+| `ignoreRuleCodes` | `string[]` | no | Rule codes to leave out of the score (the `code` values returned by list_rules, e.g. "215") |
 
 **Result** (`structuredContent`)
 

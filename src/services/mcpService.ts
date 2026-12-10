@@ -13,12 +13,13 @@ import { AppLogger } from '../utils/logger'
 import { Metrics } from '../utils/metrics'
 import { isUpstreamFailure, toPublicErrorMessage } from '../utils/errors'
 import { LinterResult, Rule, Violation } from '../models/apiLinter'
+import { VERSION } from '../version'
 
 /** Metadata the server advertises to clients (initialize / server/discover). */
 export const SERVER_INFO = {
     name: 'ApiLinterServer-Integration',
     title: 'API Linter (Zally)',
-    version: '1.0.0',
+    version: VERSION,
 }
 
 /** Every tool only reads from the API Linter: none changes any state. */
@@ -27,6 +28,34 @@ const READ_ONLY_ANNOTATIONS = {
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
+}
+
+/**
+ * What each Zally rule type means, most severe first. The types are the
+ * RFC 2119 keywords of the API guidelines that Zally checks.
+ */
+export const RULE_TYPE_DESCRIPTIONS: ReadonlyMap<string, string> = new Map([
+    ['MUST', 'Rules an API must follow: every violation has to be fixed'],
+    [
+        'SHOULD',
+        'Rules an API should follow, unless there is a good reason not to',
+    ],
+    ['MAY', 'Optional practices that the guidelines allow'],
+    ['HINT', 'Advice that goes beyond the guidelines'],
+])
+
+/** Description of a rule type, for get_rule_categories. */
+export function describeRuleType(type: string): string {
+    return (
+        RULE_TYPE_DESCRIPTIONS.get(type.toUpperCase()) ??
+        `Rules of type ${type}`
+    )
+}
+
+/** Sort key of a rule type: by severity, types Zally does not define last. */
+function ruleTypeRank(type: string): number {
+    const rank = [...RULE_TYPE_DESCRIPTIONS.keys()].indexOf(type.toUpperCase())
+    return rank === -1 ? RULE_TYPE_DESCRIPTIONS.size : rank
 }
 
 /** URI of the resource listing every rule. */
@@ -394,6 +423,22 @@ export class McpService {
     }
 
     /**
+     * Lints a specification with every active rule except the ignored ones.
+     * @param ignoreRuleCodes - Rule codes to ignore, without duplicates
+     */
+    private lint(
+        spec: string,
+        ignoreRuleCodes: string[]
+    ): Promise<LinterResult> {
+        return ignoreRuleCodes.length > 0
+            ? this.apiLinterService.validateSpecificationIgnoringRules(
+                  spec,
+                  ignoreRuleCodes
+              )
+            : this.apiLinterService.validateSpecification(spec)
+    }
+
+    /**
      * Registers all MCP tools for API Linter integration.
      */
     private registerTools(server: McpServer): void {
@@ -444,15 +489,7 @@ export class McpService {
                         ignoredRuleCount: ignored.length,
                     },
                     async () => {
-                        const results: LinterResult =
-                            ignored.length > 0
-                                ? await this.apiLinterService.validateSpecificationIgnoringRules(
-                                      spec,
-                                      ignored
-                                  )
-                                : await this.apiLinterService.validateSpecification(
-                                      spec
-                                  )
+                        const results = await this.lint(spec, ignored)
 
                         const structured = {
                             violationsCount: results.violations.length,
@@ -520,24 +557,32 @@ export class McpService {
             {
                 title: 'Calculate API quality score',
                 description:
-                    'Calculates a quality score (0-10) for an API specification based on violation severity',
+                    'Calculates a quality score (0-10) for an API specification based on violation severity. ' +
+                    'Violations of the rules in ignoreRuleCodes do not count',
                 inputSchema: z.object({
                     spec: z
                         .string()
                         .describe('API specification in JSON or YAML format'),
+                    ignoreRuleCodes: z
+                        .array(z.string())
+                        .optional()
+                        .describe(
+                            'Rule codes to leave out of the score (the `code` values returned by list_rules, e.g. "215")'
+                        ),
                 }),
                 outputSchema: qualityScoreOutputSchema,
                 annotations: READ_ONLY_ANNOTATIONS,
             },
-            async ({ spec }) =>
-                this.runTool(
+            async ({ spec, ignoreRuleCodes }) => {
+                const ignored = [...new Set(ignoreRuleCodes ?? [])]
+                return this.runTool(
                     'calculate_api_quality_score',
-                    { specLength: spec.length },
+                    {
+                        specLength: spec.length,
+                        ignoredRuleCount: ignored.length,
+                    },
                     async () => {
-                        const results =
-                            await this.apiLinterService.validateSpecification(
-                                spec
-                            )
+                        const results = await this.lint(spec, ignored)
                         const score = calculateQualityScore(results.violations)
                         this.logger.debug('Quality score calculated', {
                             score,
@@ -554,6 +599,7 @@ export class McpService {
                         }
                     }
                 )
+            }
         )
 
         server.registerTool(
@@ -570,28 +616,25 @@ export class McpService {
                     const rules =
                         await this.apiLinterService.getCachedLintingRules()
 
-                    const categoriesMap = new Map<
-                        string,
-                        { description: string; ruleCount: number }
-                    >()
+                    const ruleCounts = new Map<string, number>()
                     for (const rule of rules) {
                         if (!rule.type) continue
-                        const entry = categoriesMap.get(rule.type)
-                        if (entry) {
-                            entry.ruleCount++
-                        } else {
-                            categoriesMap.set(rule.type, {
-                                description:
-                                    rule.title ||
-                                    `Rules related to ${rule.type}`,
-                                ruleCount: 1,
-                            })
-                        }
+                        ruleCounts.set(
+                            rule.type,
+                            (ruleCounts.get(rule.type) ?? 0) + 1
+                        )
                     }
 
+                    // Most severe first; types Zally does not define last
                     const categories = Array.from(
-                        categoriesMap.entries(),
-                        ([name, value]) => ({ name, ...value })
+                        ruleCounts,
+                        ([name, ruleCount]) => ({
+                            name,
+                            description: describeRuleType(name),
+                            ruleCount,
+                        })
+                    ).sort(
+                        (a, b) => ruleTypeRank(a.name) - ruleTypeRank(b.name)
                     )
 
                     return {

@@ -15,6 +15,7 @@ import { McpService } from '../services/mcpService'
 import { ApiLinterService } from '../services/apiLinterService'
 import { AppLogger } from '../utils/logger'
 import { MCP_PROTOCOL_VERSION } from './openapi'
+import { VERSION } from '../version'
 
 /** What an MCP client sees of the server. */
 export interface McpSurface {
@@ -88,7 +89,7 @@ export async function collectMcpSurface(): Promise<McpSurface> {
                                 MCP_PROTOCOL_VERSION,
                             [CLIENT_INFO_META_KEY]: {
                                 name: 'docs',
-                                version: '1.0.0',
+                                version: VERSION,
                             },
                             [CLIENT_CAPABILITIES_META_KEY]: {},
                         },
