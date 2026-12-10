@@ -16,7 +16,7 @@
     },
     "scripts": {
         "build": "tsc && chmod 755 target/server.js target/stdio.js",
-        "start": "node server.js",
+        "start": "node target/server.js",
         "test": "jest src --coverage --colors --detectOpenHandles --silent",
         "dev": "npm run build && node target/server.js",
         "stdio": "node target/stdio.js",
