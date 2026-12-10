@@ -1,5 +1,5 @@
 import {
-    ApLinterServerError,
+    ApiLinterServerError,
     ApiLinterServerAuthError,
     ApiLinterServerApiError,
     ApiLinterServerNetworkError,
@@ -9,21 +9,21 @@ import {
 } from './errors'
 
 describe('ApiLinterServer Error Classes', () => {
-    describe('ApLinterServerError', () => {
+    describe('ApiLinterServerError', () => {
         it('should initialize with the provided message', () => {
             const errorMessage = 'Test error message'
 
-            const error = new ApLinterServerError(errorMessage)
+            const error = new ApiLinterServerError(errorMessage)
 
             expect(error.message).toBe(errorMessage)
-            expect(error.name).toBe('ApLinterServerError')
+            expect(error.name).toBe('ApiLinterServerError')
         })
 
         it('should store statusCode when provided', () => {
             const errorMessage = 'Test error message'
             const statusCode = 500
 
-            const error = new ApLinterServerError(errorMessage, statusCode)
+            const error = new ApiLinterServerError(errorMessage, statusCode)
 
             expect(error.statusCode).toBe(statusCode)
         })
@@ -33,7 +33,7 @@ describe('ApiLinterServer Error Classes', () => {
             const statusCode = 500
             const responseData = { errors: ['Something went wrong'] }
 
-            const error = new ApLinterServerError(
+            const error = new ApiLinterServerError(
                 errorMessage,
                 statusCode,
                 responseData
@@ -45,14 +45,14 @@ describe('ApiLinterServer Error Classes', () => {
         it('should have undefined statusCode and response when not provided', () => {
             const errorMessage = 'Test error message'
 
-            const error = new ApLinterServerError(errorMessage)
+            const error = new ApiLinterServerError(errorMessage)
 
             expect(error.statusCode).toBeUndefined()
             expect(error.response).toBeUndefined()
         })
 
         it('should be instance of Error', () => {
-            const error = new ApLinterServerError('Test error message')
+            const error = new ApiLinterServerError('Test error message')
 
             expect(error).toBeInstanceOf(Error)
         })
@@ -91,12 +91,12 @@ describe('ApiLinterServer Error Classes', () => {
             expect(error.response).toBe(responseData)
         })
 
-        it('should be instance of ApLinterServerError', () => {
+        it('should be instance of ApiLinterServerError', () => {
             const error = new ApiLinterServerAuthError(
                 'Authentication test error'
             )
 
-            expect(error).toBeInstanceOf(ApLinterServerError)
+            expect(error).toBeInstanceOf(ApiLinterServerError)
         })
 
         it('should be instance of Error', () => {
@@ -141,10 +141,10 @@ describe('ApiLinterServer Error Classes', () => {
             expect(error.response).toBe(responseData)
         })
 
-        it('should be instance of ApLinterServerError', () => {
+        it('should be instance of ApiLinterServerError', () => {
             const error = new ApiLinterServerApiError('API test error')
 
-            expect(error).toBeInstanceOf(ApLinterServerError)
+            expect(error).toBeInstanceOf(ApiLinterServerError)
         })
 
         it('should be instance of Error', () => {
@@ -173,10 +173,10 @@ describe('ApiLinterServer Error Classes', () => {
             expect(error.response).toBeUndefined()
         })
 
-        it('should be instance of ApLinterServerError', () => {
+        it('should be instance of ApiLinterServerError', () => {
             const error = new ApiLinterServerNetworkError('Network test error')
 
-            expect(error).toBeInstanceOf(ApLinterServerError)
+            expect(error).toBeInstanceOf(ApiLinterServerError)
         })
 
         it('should be instance of Error', () => {
@@ -196,7 +196,7 @@ describe('ApiLinterServer Error Classes', () => {
 
     describe('Error inheritance', () => {
         it('should maintain proper prototype chain', () => {
-            const baseError = new ApLinterServerError('Base error')
+            const baseError = new ApiLinterServerError('Base error')
             const authError = new ApiLinterServerAuthError('Auth error')
             const apiError = new ApiLinterServerApiError('API error')
             const networkError = new ApiLinterServerNetworkError(
@@ -204,7 +204,7 @@ describe('ApiLinterServer Error Classes', () => {
             )
 
             expect(Object.getPrototypeOf(baseError)).toBe(
-                ApLinterServerError.prototype
+                ApiLinterServerError.prototype
             )
             expect(Object.getPrototypeOf(authError)).toBe(
                 ApiLinterServerAuthError.prototype
@@ -218,20 +218,20 @@ describe('ApiLinterServer Error Classes', () => {
 
             expect(
                 Object.getPrototypeOf(ApiLinterServerAuthError.prototype)
-            ).toBe(ApLinterServerError.prototype)
+            ).toBe(ApiLinterServerError.prototype)
             expect(
                 Object.getPrototypeOf(ApiLinterServerApiError.prototype)
-            ).toBe(ApLinterServerError.prototype)
+            ).toBe(ApiLinterServerError.prototype)
             expect(
                 Object.getPrototypeOf(ApiLinterServerNetworkError.prototype)
-            ).toBe(ApLinterServerError.prototype)
-            expect(Object.getPrototypeOf(ApLinterServerError.prototype)).toBe(
+            ).toBe(ApiLinterServerError.prototype)
+            expect(Object.getPrototypeOf(ApiLinterServerError.prototype)).toBe(
                 Error.prototype
             )
         })
 
         it('should properly identify error types using instanceof', () => {
-            const baseError = new ApLinterServerError('Base error')
+            const baseError = new ApiLinterServerError('Base error')
             const authError = new ApiLinterServerAuthError('Auth error')
             const apiError = new ApiLinterServerApiError('API error')
             const networkError = new ApiLinterServerNetworkError(
@@ -239,17 +239,17 @@ describe('ApiLinterServer Error Classes', () => {
             )
 
             expect(authError instanceof ApiLinterServerAuthError).toBe(true)
-            expect(authError instanceof ApLinterServerError).toBe(true)
+            expect(authError instanceof ApiLinterServerError).toBe(true)
             expect(authError instanceof Error).toBe(true)
 
             expect(apiError instanceof ApiLinterServerApiError).toBe(true)
-            expect(apiError instanceof ApLinterServerError).toBe(true)
+            expect(apiError instanceof ApiLinterServerError).toBe(true)
             expect(apiError instanceof Error).toBe(true)
 
             expect(networkError instanceof ApiLinterServerNetworkError).toBe(
                 true
             )
-            expect(networkError instanceof ApLinterServerError).toBe(true)
+            expect(networkError instanceof ApiLinterServerError).toBe(true)
             expect(networkError instanceof Error).toBe(true)
 
             expect(baseError instanceof ApiLinterServerAuthError).toBe(false)

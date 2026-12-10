@@ -2,7 +2,7 @@
  * Base class for all ApiLinterServer-related errors.
  * Provides common properties for HTTP status code and response data.
  */
-export class ApLinterServerError extends Error {
+export class ApiLinterServerError extends Error {
     statusCode?: number
     response?: unknown
 
@@ -14,7 +14,7 @@ export class ApLinterServerError extends Error {
      */
     constructor(message: string, statusCode?: number, response?: unknown) {
         super(message)
-        this.name = 'ApLinterServerError'
+        this.name = 'ApiLinterServerError'
         this.statusCode = statusCode
         this.response = response
     }
@@ -24,7 +24,7 @@ export class ApLinterServerError extends Error {
  * Error thrown when authentication fails with the ApiLinterServer API.
  * This typically indicates incorrect credentials or insufficient permissions.
  */
-export class ApiLinterServerAuthError extends ApLinterServerError {
+export class ApiLinterServerAuthError extends ApiLinterServerError {
     /**
      * Creates a new ApiLinterServer authentication error.
      * @param message - The error message
@@ -41,7 +41,7 @@ export class ApiLinterServerAuthError extends ApLinterServerError {
  * Error thrown when the ApiLinterServer API returns an error response.
  * This typically indicates invalid parameters or a server-side issue.
  */
-export class ApiLinterServerApiError extends ApLinterServerError {
+export class ApiLinterServerApiError extends ApiLinterServerError {
     /**
      * Creates a new ApiLinterServer API error.
      * @param message - The error message
@@ -58,7 +58,7 @@ export class ApiLinterServerApiError extends ApLinterServerError {
  * Error thrown when network communication with ApiLinterServer fails.
  * This typically indicates connectivity issues or timeouts.
  */
-export class ApiLinterServerNetworkError extends ApLinterServerError {
+export class ApiLinterServerNetworkError extends ApiLinterServerError {
     /**
      * Creates a new ApiLinterServer network error.
      * @param message - The error message
@@ -105,7 +105,7 @@ export function isUpstreamFailure(error: unknown): boolean {
     if (error instanceof InvalidSpecificationError) {
         return false
     }
-    if (error instanceof ApLinterServerError) {
+    if (error instanceof ApiLinterServerError) {
         const status = error.statusCode
         return (
             status === undefined ||
@@ -141,7 +141,7 @@ export function toPublicErrorMessage(error: unknown): string {
     ) {
         return 'The API linter rejected the request; check that the specification is valid OpenAPI or Swagger in JSON or YAML'
     }
-    if (error instanceof ApLinterServerError) {
+    if (error instanceof ApiLinterServerError) {
         return 'The API linter service is unavailable; try again later'
     }
     return 'Internal server error'

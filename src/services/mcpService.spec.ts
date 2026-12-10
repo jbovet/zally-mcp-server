@@ -5,10 +5,13 @@ import {
 } from '@modelcontextprotocol/client'
 import {
     McpService,
+    RULE_TYPE_DESCRIPTIONS,
     SERVER_INFO,
     buildDesignReviewPrompt,
     calculateQualityScore,
+    describeRuleType,
 } from './mcpService'
+import { VERSION } from '../version'
 import { ApiLinterService } from './apiLinterService'
 import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { AppLogger } from '../utils/logger'
@@ -129,6 +132,11 @@ describe('McpService', () => {
             expect(client.getInstructions()).toContain(
                 'validate_api_specification'
             )
+        })
+
+        it('advertises the version of package.json', () => {
+            expect(SERVER_INFO.version).toBe(VERSION)
+            expect(client.getServerVersion()?.version).toBe(VERSION)
         })
 
         it('lists four read-only tools with output schemas', async () => {
@@ -639,6 +647,64 @@ describe('McpService', () => {
             })
             const [text] = result.content as Array<{ text: string }>
             expect(text.text).toContain('5/10 (Poor)')
+            expect(linter.validateSpecification).toHaveBeenCalledWith('{}')
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).not.toHaveBeenCalled()
+        })
+
+        it('leaves the ignored rules out of the score', async () => {
+            // Zally drops the violations of the ignored MUST rule
+            linter.validateSpecificationIgnoringRules.mockResolvedValue(
+                linterResult([violation('SHOULD')])
+            )
+
+            const result = await client.callTool({
+                name: 'calculate_api_quality_score',
+                arguments: { spec: '{}', ignoreRuleCodes: ['129', '129'] },
+            })
+
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).toHaveBeenCalledWith('{}', ['129'])
+            expect(linter.validateSpecification).not.toHaveBeenCalled()
+            expect(result.structuredContent).toMatchObject({
+                value: 7,
+                rating: 'Good',
+                breakdown: { must: 0, should: 1, may: 0, hint: 0 },
+            })
+        })
+
+        it('scores with all rules when ignoreRuleCodes is empty', async () => {
+            linter.validateSpecification.mockResolvedValue(linterResult([]))
+
+            await client.callTool({
+                name: 'calculate_api_quality_score',
+                arguments: { spec: '{}', ignoreRuleCodes: [] },
+            })
+
+            expect(linter.validateSpecification).toHaveBeenCalledWith('{}')
+            expect(
+                linter.validateSpecificationIgnoringRules
+            ).not.toHaveBeenCalled()
+        })
+
+        it('advertises ignoreRuleCodes', async () => {
+            const { tools } = await client.listTools()
+            const tool = tools.find(
+                (t) => t.name === 'calculate_api_quality_score'
+            )
+            const properties = tool?.inputSchema.properties as Record<
+                string,
+                { type?: string; description?: string }
+            >
+
+            expect(properties.ignoreRuleCodes).toMatchObject({
+                type: 'array',
+                description: expect.stringContaining('list_rules'),
+            })
+            expect(tool?.inputSchema.required).toEqual(['spec'])
+            expect(tool?.description).toContain('ignoreRuleCodes')
         })
     })
 
@@ -693,16 +759,108 @@ describe('McpService', () => {
                 categories: [
                     {
                         name: 'MUST',
-                        description: 'Use kebab-case',
+                        description: RULE_TYPE_DESCRIPTIONS.get('MUST'),
                         ruleCount: 2,
                     },
                     {
                         name: 'SHOULD',
-                        description: 'Prefer plurals',
+                        description: RULE_TYPE_DESCRIPTIONS.get('SHOULD'),
                         ruleCount: 1,
                     },
                 ],
             })
+        })
+
+        it('describes each type, not with the title of its first rule', async () => {
+            // The rules of the reproduction: each title was the description
+            linter.getCachedLintingRules.mockResolvedValue([
+                {
+                    title: 'Use lowercase paths',
+                    type: 'MUST',
+                    url: 'https://rules/1',
+                    code: '1',
+                    isActive: true,
+                },
+                {
+                    title: 'Use Problem JSON',
+                    type: 'SHOULD',
+                    url: 'https://rules/2',
+                    code: '2',
+                    isActive: true,
+                },
+            ])
+
+            const result = await client.callTool({
+                name: 'get_rule_categories',
+                arguments: {},
+            })
+
+            const { categories } = result.structuredContent as {
+                categories: Array<{ name: string; description: string }>
+            }
+            expect(categories.map((c) => c.description)).toEqual([
+                'Rules an API must follow: every violation has to be fixed',
+                'Rules an API should follow, unless there is a good reason not to',
+            ])
+            const [text] = result.content as Array<{ text: string }>
+            expect(text.text).not.toContain('Use lowercase paths')
+            expect(text.text).not.toContain('Use Problem JSON')
+        })
+
+        it('lists types by severity, unknown types last with a fallback', async () => {
+            const rule = (code: string, type: string): Rule => ({
+                title: `Rule ${code}`,
+                type,
+                url: `https://rules/${code}`,
+                code,
+                isActive: true,
+            })
+            linter.getCachedLintingRules.mockResolvedValue([
+                rule('1', 'HINT'),
+                rule('2', 'EXPERIMENTAL'),
+                rule('3', 'MAY'),
+                rule('4', 'MUST'),
+                rule('5', 'SHOULD'),
+                rule('6', 'HINT'),
+            ])
+
+            const result = await client.callTool({
+                name: 'get_rule_categories',
+                arguments: {},
+            })
+
+            expect(result.structuredContent).toEqual({
+                count: 5,
+                categories: [
+                    expect.objectContaining({ name: 'MUST', ruleCount: 1 }),
+                    expect.objectContaining({ name: 'SHOULD', ruleCount: 1 }),
+                    expect.objectContaining({ name: 'MAY', ruleCount: 1 }),
+                    expect.objectContaining({ name: 'HINT', ruleCount: 2 }),
+                    {
+                        name: 'EXPERIMENTAL',
+                        description: 'Rules of type EXPERIMENTAL',
+                        ruleCount: 1,
+                    },
+                ],
+            })
+        })
+    })
+
+    describe('describeRuleType', () => {
+        it.each(['MUST', 'SHOULD', 'MAY', 'HINT'])(
+            'has a fixed description for %s',
+            (type) => {
+                expect(describeRuleType(type)).toBe(
+                    RULE_TYPE_DESCRIPTIONS.get(type)
+                )
+                expect(describeRuleType(type.toLowerCase())).toBe(
+                    RULE_TYPE_DESCRIPTIONS.get(type)
+                )
+            }
+        )
+
+        it('falls back to the type name for unknown types', () => {
+            expect(describeRuleType('ERROR')).toBe('Rules of type ERROR')
         })
     })
 

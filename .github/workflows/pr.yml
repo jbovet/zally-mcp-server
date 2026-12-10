@@ -29,3 +29,42 @@ jobs:
             - run: npm run lint
             - run: npm run build --if-present
             - run: npm test
+
+    # client/ is a separate package (the TypeScript SDK) with its own
+    # dependencies, lint and tests
+    client:
+        runs-on: ubuntu-latest
+
+        strategy:
+            matrix:
+                node-version: [22.x, 24.x]
+
+        defaults:
+            run:
+                working-directory: client
+
+        steps:
+            - uses: actions/checkout@v5
+            - name: Use Node.js ${{ matrix.node-version }}
+              uses: actions/setup-node@v4
+              with:
+                  node-version: ${{ matrix.node-version }}
+                  cache: 'npm'
+                  cache-dependency-path: client/package-lock.json
+            # `prepare` builds the package on install
+            - run: npm ci
+            - run: npm audit
+            - run: npm run lint
+            - run: npm test
+
+    # Prometheus alert rules and their unit tests (prometheus/alerts*.yml)
+    alert-rules:
+        runs-on: ubuntu-latest
+
+        env:
+            PROMTOOL: docker run --rm -v ${{ github.workspace }}/prometheus:/rules:ro --entrypoint promtool prom/prometheus:v3.16.0
+
+        steps:
+            - uses: actions/checkout@v5
+            - run: $PROMTOOL check rules /rules/alerts.yml
+            - run: $PROMTOOL test rules /rules/alerts.test.yml

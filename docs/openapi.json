@@ -2,7 +2,7 @@
     "openapi": "3.0.3",
     "info": {
         "title": "API Linter MCP Server",
-        "version": "1.0.0",
+        "version": "0.0.1",
         "description": "Model Context Protocol (MCP) server that lints OpenAPI and Swagger specifications with [Zally](https://github.com/zalando/zally).\n\nMCP clients talk to it over the Streamable HTTP transport at `POST /mcp`. Its tools, resources and prompts are described in [docs/mcp-reference.md](https://github.com/jbovet/zally-mcp-server/blob/main/docs/mcp-reference.md). The other endpoints are for operations: health checks, Prometheus metrics and this document.",
         "contact": {
             "name": "zally-mcp-server maintainers",
@@ -185,7 +185,7 @@
                                                     },
                                                     {
                                                         "type": "text",
-                                                        "text": "❌ Found 1 issues in API specification:\n\n🔴 1 MUST violation\n  1. [Provide API Identifier] API Identifier should be provided at /info/x-api-id\n\n\nValidation timestamp: 2026-12-10T12:56:37.820Z"
+                                                        "text": "❌ Found 1 issues in API specification:\n\n🔴 1 MUST violation\n  1. [Provide API Identifier] API Identifier should be provided at /info/x-api-id\n\nValidation timestamp: 2026-12-10T12:56:37.820Z"
                                                     }
                                                 ],
                                                 "structuredContent": {
@@ -557,7 +557,7 @@
                                             "lastChecked": "2026-12-10T12:45:30.000Z"
                                         }
                                     },
-                                    "version": "1.0.0"
+                                    "version": "0.0.1"
                                 }
                             }
                         }

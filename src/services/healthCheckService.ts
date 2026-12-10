@@ -9,6 +9,7 @@
  */
 import { ApiLinterService } from './apiLinterService'
 import { AppLogger } from '../utils/logger'
+import { VERSION } from '../version'
 
 /**
  * Represents the health status of the application and its services.
@@ -109,7 +110,7 @@ export class HealthCheckService {
                         this.lastApiLinterCheck?.toISOString() || 'never',
                 },
             },
-            version: process.env.npm_package_version || '1.0.0',
+            version: VERSION,
         }
     }
 

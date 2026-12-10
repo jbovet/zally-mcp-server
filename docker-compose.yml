@@ -1,21 +1,31 @@
 services:
     postgres:
-        image: postgres:13
+        # Zally's Flyway (5.1.4) predates PostgreSQL 18 and logs that it has
+        # not been tested with it; its migrations, reviews and rule queries
+        # work. PostgreSQL 18 keeps its data in /var/lib/postgresql/18/docker,
+        # so the volume is mounted one level up, and is a new volume: the old
+        # `postgres-data` volume holds PostgreSQL 13 data, which 18 cannot
+        # read. Remove it with `docker volume ls` / `docker volume rm`.
+        image: postgres:18
         environment:
             - POSTGRES_PASSWORD=postgres
             - POSTGRES_DB=zally
         ports:
             - '5432:5432'
         volumes:
-            - postgres-data:/var/lib/postgresql/data
+            - pgdata:/var/lib/postgresql
         healthcheck:
-            test: ['CMD-SHELL', 'pg_isready -U postgres']
+            test: ['CMD-SHELL', 'pg_isready -U postgres -d zally']
             interval: 10s
             timeout: 5s
             retries: 5
             start_period: 10s
     zally-server:
-        image: ghcr.io/schweizerischebundesbahnen/zally/zally-server:latest
+        # The only build of this image (2020-06-23, linux/amd64; `latest` is
+        # its only tag), pinned by digest so `latest` cannot change under us.
+        # On arm64 hosts it runs under emulation.
+        image: ghcr.io/schweizerischebundesbahnen/zally/zally-server:latest@sha256:1038fb38c2fe6e4c6dafc74bce9c56fa61b44eda9c48469bb3fdbad2bd95d4b7
+        platform: linux/amd64
         depends_on:
             postgres:
                 condition: service_healthy
@@ -26,11 +36,14 @@ services:
             - SPRING_DATASOURCE_PASSWORD=postgres
         ports:
             - '8000:8000'
-        # healthcheck:
-        #     test: ['CMD', 'curl', '-f', 'http://localhost:8000/']
-        #     timeout: 3s
-        #     retries: 3
-        #     start_period: 10s
+        # The dev profile serves Spring Boot's health endpoint on the API port
+        healthcheck:
+            test: ['CMD', 'curl', '-fsS', 'http://localhost:8000/health']
+            interval: 10s
+            timeout: 5s
+            retries: 3
+            # Zally needs about 30 s to start, longer under emulation
+            start_period: 120s
     # OpenTelemetry backend for local development: an OTLP collector with
     # Tempo (traces), Prometheus (metrics), Loki (logs) and Grafana in one image.
     # Grafana: http://localhost:3001 (Explore > Tempo, service zally-mcp-server)
@@ -77,8 +90,8 @@ services:
         depends_on:
             otel-lgtm:
                 condition: service_started
-        #     zally-server:
-        #         condition: service_healthy
+            zally-server:
+                condition: service_healthy
 
 volumes:
-    postgres-data:
+    pgdata:
