@@ -6,3 +6,5 @@ node_modules
 .env.*
 target
 coverage
+# macOS Finder metadata
+.DS_Store
