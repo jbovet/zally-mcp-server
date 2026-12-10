@@ -238,6 +238,8 @@ docker run --rm -v "$PWD/prometheus:/rules:ro" --entrypoint promtool prom/promet
 docker run --rm -v "$PWD/prometheus:/rules:ro" --entrypoint promtool prom/prometheus:v3.16.0 test rules /rules/alerts.test.yml
 ```
 
+CI runs both on every pull request.
+
 ## Testing the Server
 
 Run the tests with:
