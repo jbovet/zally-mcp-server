@@ -31,6 +31,15 @@ services:
         #     timeout: 3s
         #     retries: 3
         #     start_period: 10s
+    # OpenTelemetry backend for local development: an OTLP collector with
+    # Tempo (traces), Prometheus (metrics), Loki (logs) and Grafana in one image.
+    # Grafana: http://localhost:3001 (Explore > Tempo, service zally-mcp-server)
+    otel-lgtm:
+        image: grafana/otel-lgtm:0.42.0
+        ports:
+            - '3001:3000' # Grafana (3000 is taken by mcp-server)
+            - '4317:4317' # OTLP gRPC
+            - '4318:4318' # OTLP HTTP, also for `npm run dev` on the host
     mcp-server:
         build:
             context: .
@@ -38,12 +47,18 @@ services:
         environment:
             - PORT=3000
             - APILINTER_URL=http://zally-server:8000
-            - RETRY_COUNT=3
-            - CIRCUIT_BREAKER_THRESHOLD=5
+            - APILINTER_MAX_RETRIES=3
+            - APILINTER_FAILURE_THRESHOLD=5
+            - OTEL_SERVICE_NAME=zally-mcp-server
+            - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-lgtm:4318
+            - OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
         ports:
             - '3000:3000'
         depends_on:
-            - zally-server
+            otel-lgtm:
+                condition: service_started
+        #     zally-server:
+        #         condition: service_healthy
 
 volumes:
     postgres-data:

@@ -1,5 +1,14 @@
+# Only package*.json, tsconfig.json and src/ are needed to build
 node_modules
 target
 coverage
+client
+example
 .git
+.github
+.claude
 .env
+.env.*
+*.md
+Dockerfile
+docker-compose.yml
