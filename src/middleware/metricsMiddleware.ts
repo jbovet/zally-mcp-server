@@ -2,47 +2,48 @@ import { Request, Response, NextFunction } from 'express'
 import { Metrics } from '../utils/metrics'
 
 /**
+ * Route label of requests that matched no route (404s, CORS preflights
+ * answered by middleware). One fixed value, so scanners probing random paths
+ * cannot create a series per path.
+ */
+export const UNMATCHED_ROUTE = 'unmatched'
+
+/**
  * Express middleware to track HTTP request metrics
  *
  * This middleware measures:
  * - Request count by method, route, and status code
  * - Request duration in seconds
  *
- * It's applied as Express middleware to automatically measure all requests through the app.
+ * The route is the matched route pattern (`/mcp`, `/items/:id`), read when
+ * the response finishes: this middleware runs before routing, when it is not
+ * known yet. Requests that matched no route get {@link UNMATCHED_ROUTE}.
  */
 export function metricsMiddleware(
     req: Request,
     res: Response,
     next: NextFunction
 ) {
-    // Record start time
     const startTime = Date.now()
 
-    // Store the original URL to ensure consistent route names
-    const originalUrl = req.originalUrl
-
-    // Get route path for grouping similar URLs
-    const route = req.route
-        ? req.baseUrl + req.route.path
-        : req.url.split('?')[0] || originalUrl.split('?')[0]
-
-    // Function to handle response finish event
     const recordMetrics = () => {
-        // Calculate duration
-        const durationMs = Date.now() - startTime
-
-        // Record HTTP metrics
-        Metrics.recordHttpRequest(req.method, route, res.statusCode, durationMs)
-
-        // Clean up - remove event listener to prevent memory leaks
         res.removeListener('finish', recordMetrics)
         res.removeListener('close', recordMetrics)
+
+        const route = req.route
+            ? req.baseUrl + String(req.route.path)
+            : UNMATCHED_ROUTE
+        Metrics.recordHttpRequest(
+            req.method,
+            route,
+            res.statusCode,
+            Date.now() - startTime
+        )
     }
 
-    // Listen for response completion events
+    // 'close' also covers aborted requests; whichever comes first records
     res.on('finish', recordMetrics)
-    res.on('close', recordMetrics) // Also capture aborted requests
+    res.on('close', recordMetrics)
 
-    // Continue request processing
     next()
 }

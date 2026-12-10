@@ -357,8 +357,15 @@ export class McpService {
             })
             return result
         } catch (error) {
-            Metrics.recordMcpTool(toolName, 'failure', Date.now() - startTime)
-            if (isUpstreamFailure(error)) {
+            const upstreamFailure = isUpstreamFailure(error)
+            // A refused request (e.g. an invalid specification) is the
+            // caller's problem, not an outage: keep it out of the error rate
+            Metrics.recordMcpTool(
+                toolName,
+                upstreamFailure ? 'failure' : 'rejected',
+                Date.now() - startTime
+            )
+            if (upstreamFailure) {
                 this.logger.error(`Error in ${toolName}`, {
                     requestId,
                     error:

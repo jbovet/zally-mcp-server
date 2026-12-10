@@ -25,6 +25,8 @@ export interface CircuitBreakerOptions {
      * through and count as the service answering. Default: every error.
      */
     isFailure?: (error: unknown) => boolean
+    /** Called with the new state whenever the circuit changes state. */
+    onStateChange?: (state: CircuitBreakerState) => void
 }
 
 const DEFAULT_OPTIONS: CircuitBreakerOptions = {
@@ -153,6 +155,7 @@ export class CircuitBreaker {
         this.logger.info(
             `CircuitBreaker [${this.options.name}] state changed: ${oldState} -> ${newState}`
         )
+        this.options.onStateChange?.(newState)
 
         if (newState === CircuitBreakerState.OPEN) {
             // Set next attempt time

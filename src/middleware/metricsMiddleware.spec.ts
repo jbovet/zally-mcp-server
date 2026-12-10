@@ -1,4 +1,4 @@
-import { metricsMiddleware } from './metricsMiddleware'
+import { metricsMiddleware, UNMATCHED_ROUTE } from './metricsMiddleware'
 import { Metrics } from '../utils/metrics'
 import { Request, Response, NextFunction } from 'express'
 
@@ -8,11 +8,7 @@ jest.mock('../utils/metrics', () => {
         Metrics: {
             recordHttpRequest: jest.fn(),
             recordError: jest.fn(),
-            updateConnections: jest.fn(),
             recordMcpTool: jest.fn(),
-            updateMcpResourceCount: jest.fn(),
-            incrementMcpToolInvocation: jest.fn(),
-            recordMcpToolDuration: jest.fn(),
             getMetrics: jest.fn(),
             resetMetrics: jest.fn(),
         },
@@ -149,30 +145,50 @@ describe('metricsMiddleware', () => {
         )
     })
 
-    it('should fall back to URL path when route is not available', () => {
-        // Create request without route information
+    it('labels requests that matched no route as unmatched, not by their path', () => {
+        // A scanner probing random paths must not create a series per path
         const noRouteRequest = {
             method: 'GET',
-            originalUrl: '/api/data?id=123',
-            url: '/api/data?id=123',
+            originalUrl: '/wp-login.php?id=123',
+            url: '/wp-login.php?id=123',
             // No route property
             baseUrl: '',
         }
 
-        // Call the middleware
         metricsMiddleware(
             noRouteRequest as Request,
             mockResponse as Response,
             nextFunction
         )
-
-        // Trigger finish event
         finishCallback()
 
-        // Check that it uses URL path without query parameters
         expect(Metrics.recordHttpRequest).toHaveBeenCalledWith(
             'GET',
-            '/api/data',
+            UNMATCHED_ROUTE,
+            200,
+            expect.any(Number)
+        )
+    })
+
+    it('reads the route when the response finishes, after routing', () => {
+        // Express sets req.route after this middleware has run
+        const request = {
+            method: 'GET',
+            url: '/users/123',
+            baseUrl: '',
+        } as Partial<Request>
+
+        metricsMiddleware(
+            request as Request,
+            mockResponse as Response,
+            nextFunction
+        )
+        request.route = { path: '/users/:id' }
+        finishCallback()
+
+        expect(Metrics.recordHttpRequest).toHaveBeenCalledWith(
+            'GET',
+            '/users/:id',
             200,
             expect.any(Number)
         )

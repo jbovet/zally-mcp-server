@@ -14,6 +14,7 @@ import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { AppLogger } from '../utils/logger'
 import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api'
 import { startTestTracing, TestTracing } from '../testing/tracing'
+import { Metrics } from '../utils/metrics'
 import {
     ApiLinterServerApiError,
     ApiLinterServerNetworkError,
@@ -298,6 +299,12 @@ describe('McpService', () => {
                 /^validate_api_specification failed: The API linter service is unavailable; try again later \(reference: [0-9a-f-]{36}\)$/
             )
             expect(content.text).not.toContain('10.0.0.5')
+            // An outage: counts in the tool error rate
+            expect(Metrics.recordMcpTool).toHaveBeenLastCalledWith(
+                'validate_api_specification',
+                'failure',
+                expect.any(Number)
+            )
 
             // The reference ties the client's error to the log entry.
             const reference = content.text.match(/reference: ([0-9a-f-]+)/)![1]
@@ -331,6 +338,11 @@ describe('McpService', () => {
             )
             // A client mistake, not an incident.
             expect(logger.error).not.toHaveBeenCalled()
+            expect(Metrics.recordMcpTool).toHaveBeenLastCalledWith(
+                'validate_api_specification',
+                'rejected',
+                expect.any(Number)
+            )
             expect(logger.warn).toHaveBeenCalledWith(
                 'validate_api_specification request rejected',
                 expect.objectContaining({

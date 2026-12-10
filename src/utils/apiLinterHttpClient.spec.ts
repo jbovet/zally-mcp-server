@@ -11,6 +11,8 @@ import {
     InvalidSpecificationError,
 } from './errors'
 import { tracer } from './tracing'
+import { Metrics } from './metrics'
+import { CircuitBreakerState } from '../circuitbreaker/circuitBreaker'
 import { startTestTracing, TestTracing } from '../testing/tracing'
 
 // Mock the HTTP calls but keep the real AxiosError, which the client checks.
@@ -247,6 +249,101 @@ describe('ApiLinterHTTPClient failures and rejected requests', () => {
             'Network error when validating specification: ECONNREFUSED'
         )
         expect(mockedPost).toHaveBeenCalledTimes(4)
+    })
+})
+
+describe('ApiLinterHTTPClient metrics', () => {
+    let recordCall: jest.SpyInstance
+    let recordState: jest.SpyInstance
+
+    // The spies go in before the client is built: it hands the circuit
+    // breaker a reference to recordCircuitBreakerState
+    beforeEach(() => {
+        mockedPost.mockReset()
+        recordCall = jest.spyOn(Metrics, 'recordApiLinterCall')
+        recordState = jest.spyOn(Metrics, 'recordCircuitBreakerState')
+    })
+    afterEach(() => jest.restoreAllMocks())
+
+    const client = (failureThreshold = 5) =>
+        new ApiLinterHTTPClient('http://zally.test', {
+            retryOptions: { maxRetries: 3, initialDelayMs: 1, jitter: false },
+            circuitBreakerOptions: { failureThreshold },
+        })
+
+    it('reports the circuit as closed when the client is built', () => {
+        client()
+
+        expect(recordState).toHaveBeenCalledWith(CircuitBreakerState.CLOSED)
+    })
+
+    it('records a successful call with its operation', async () => {
+        mockedPost.mockResolvedValue({ data: { violations: [] } })
+        mockedGet.mockResolvedValue({ data: { rules: [] } })
+        const zally = client()
+
+        await zally.validateSpec('{}')
+        await zally.listRules(true)
+
+        expect(recordCall).toHaveBeenNthCalledWith(
+            1,
+            'validateSpec',
+            'success',
+            expect.any(Number),
+            1,
+            undefined
+        )
+        expect(recordCall).toHaveBeenNthCalledWith(
+            2,
+            'listRules',
+            'success',
+            expect.any(Number),
+            1,
+            undefined
+        )
+    })
+
+    it('records an invalid specification as rejected, not as a failure', async () => {
+        mockedPost.mockRejectedValue(httpError(500, ZALLY_YAML_ERROR))
+
+        await client()
+            .validateSpec('a: b: c')
+            .catch(() => undefined)
+
+        expect(recordCall).toHaveBeenCalledWith(
+            'validateSpec',
+            'rejected',
+            expect.any(Number),
+            1,
+            'InvalidSpecificationError'
+        )
+    })
+
+    it('records failures with their attempts, and the circuit opening', async () => {
+        mockedPost.mockRejectedValue(httpError(503))
+        const zally = client(1)
+
+        await zally.validateSpec('{}').catch(() => undefined)
+        await zally.validateSpec('{}').catch(() => undefined)
+
+        expect(recordCall).toHaveBeenNthCalledWith(
+            1,
+            'validateSpec',
+            'failure',
+            expect.any(Number),
+            4,
+            'ApiLinterServerApiError'
+        )
+        expect(recordState).toHaveBeenLastCalledWith(CircuitBreakerState.OPEN)
+        // Failed fast by the open circuit: no attempt at all
+        expect(recordCall).toHaveBeenNthCalledWith(
+            2,
+            'validateSpec',
+            'failure',
+            expect.any(Number),
+            0,
+            'ApiLinterServerNetworkError'
+        )
     })
 })
 
