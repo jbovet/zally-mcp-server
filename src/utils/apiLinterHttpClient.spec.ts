@@ -1,10 +1,13 @@
 import axios, { AxiosError, AxiosResponse } from 'axios'
+import { SpanStatusCode } from '@opentelemetry/api'
 import { ApiLinterHTTPClient } from './apiLinterHttpClient'
 import {
     ApiLinterServerApiError,
     ApiLinterServerAuthError,
     ApiLinterServerNetworkError,
 } from './errors'
+import { tracer } from './tracing'
+import { startTestTracing, TestTracing } from '../testing/tracing'
 
 // Mock the HTTP calls but keep the real AxiosError, which the client checks.
 jest.mock('axios', () => {
@@ -140,5 +143,83 @@ describe('ApiLinterHTTPClient errors', () => {
         await expect(newClient().validateSpec('{}')).rejects.toBeInstanceOf(
             ApiLinterServerNetworkError
         )
+    })
+})
+
+describe('ApiLinterHTTPClient tracing', () => {
+    let tracing: TestTracing
+
+    beforeAll(() => {
+        tracing = startTestTracing()
+    })
+    afterAll(() => tracing.stop())
+    beforeEach(() => {
+        tracing.exporter.reset()
+        mockedGet.mockReset()
+    })
+
+    /** Runs `fn` inside a parent span, as an MCP request does. */
+    const traced = <T>(fn: () => Promise<T>) =>
+        tracer.startActiveSpan('tools/call', async (parent) => {
+            try {
+                return await fn()
+            } finally {
+                parent.end()
+            }
+        })
+    const clientSpan = () =>
+        tracing.exporter
+            .getFinishedSpans()
+            .find((span) => span.name.startsWith('apilinter.'))
+
+    it('groups the attempts of one request in an apilinter span', async () => {
+        const client = new ApiLinterHTTPClient('http://zally.test', {
+            retryOptions: { maxRetries: 2, initialDelayMs: 1, jitter: false },
+        })
+        mockedGet
+            .mockRejectedValueOnce(new Error('socket hang up'))
+            .mockResolvedValueOnce({ data: { rules: [] } })
+
+        await traced(() => client.listRules(true))
+
+        expect(clientSpan()).toMatchObject({
+            name: 'apilinter.listRules',
+            attributes: {
+                'apilinter.operation': 'listRules',
+                'apilinter.circuit_breaker.state': 'CLOSED',
+                'apilinter.attempts': 2,
+            },
+            status: { code: SpanStatusCode.UNSET },
+        })
+    })
+
+    it('records the mapped error, and no attempt while the circuit is open', async () => {
+        const client = new ApiLinterHTTPClient('http://zally.test', {
+            retryOptions: { maxRetries: 0 },
+            circuitBreakerOptions: { failureThreshold: 1 },
+        })
+        mockedGet.mockRejectedValue(new Error('ECONNREFUSED'))
+        await client.listRules(true).catch(() => undefined) // opens the circuit
+
+        await expect(traced(() => client.listRules(true))).rejects.toThrow(
+            ApiLinterServerNetworkError
+        )
+
+        expect(clientSpan()).toMatchObject({
+            attributes: {
+                'apilinter.circuit_breaker.state': 'OPEN',
+                'apilinter.attempts': 0,
+                'error.type': 'ApiLinterServerNetworkError',
+            },
+            status: { code: SpanStatusCode.ERROR },
+        })
+    })
+
+    it('does not trace requests made outside a trace', async () => {
+        mockedGet.mockResolvedValue({ data: { rules: [] } })
+
+        await newClient().listRules(true)
+
+        expect(tracing.exporter.getFinishedSpans()).toEqual([])
     })
 })

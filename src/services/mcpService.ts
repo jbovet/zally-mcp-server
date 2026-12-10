@@ -154,6 +154,10 @@ export class McpService {
      */
     createServer(): McpServer {
         const server = new McpServer(SERVER_INFO, {
+            // MCP spans (`tools/call validate_api_specification`, ...) and the
+            // mcp.server.operation.duration metric, following the MCP semantic
+            // conventions. No-op unless OpenTelemetry is started (./telemetry).
+            openTelemetry: true,
             instructions:
                 'Lints OpenAPI/Swagger specifications against the API Linter (Zally) rule set. ' +
                 'Use validate_api_specification to list violations and calculate_api_quality_score for a 0-10 maturity score.',

@@ -1,6 +1,7 @@
 import { inspect } from 'util'
 import winston from 'winston'
 import { Config } from '../config/config'
+import { activeTraceContext } from './tracing'
 
 /**
  * Log levels for the application.
@@ -39,11 +40,20 @@ export function formatMeta(meta: Record<string, unknown>): string {
 }
 
 /**
+ * Adds `trace_id` and `span_id` of the active span, if any, so log lines can
+ * be matched with their trace.
+ */
+export const traceContextFormat = winston.format((info) =>
+    Object.assign(info, activeTraceContext())
+)
+
+/**
  * Console format: timestamp, level, message, metadata and stack.
  * @param colors - Colorize the output (off when logs go to files, as with stdio)
  */
 const buildConsoleFormat = (colors: boolean) =>
     winston.format.combine(
+        traceContextFormat(),
         winston.format.timestamp(),
         ...(colors ? [winston.format.colorize({ all: true })] : []),
         winston.format.printf((info) => {
@@ -76,6 +86,7 @@ export interface LoggerOptions {
 export function createLogger(config: Config, options: LoggerOptions = {}) {
     // Define the log format for structured JSON logging
     const jsonLogFormat = winston.format.combine(
+        traceContextFormat(),
         winston.format.timestamp(),
         winston.format.errors({ stack: true }),
         winston.format.splat(),

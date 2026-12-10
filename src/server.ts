@@ -1,9 +1,12 @@
+// First: OpenTelemetry must patch http and express before they load.
+import './instrument'
 import { config } from './config/config'
 import { HealthCheckService } from './services/healthCheckService'
 import { LoggerService, getLogger } from './utils/logger'
 import { Metrics } from './utils/metrics'
 import { createApp } from './app'
 import { createServices } from './bootstrap'
+import { isTelemetryStarted, shutdownTelemetry } from './telemetry'
 
 async function main() {
     try {
@@ -27,6 +30,9 @@ async function main() {
             rateLimit: config.rateLimit.max > 0 ? config.rateLimit : 'disabled',
             metricsAuth: config.metrics.token ? 'bearer token' : 'none',
         })
+        logger.info(
+            `OpenTelemetry ${isTelemetryStarted() ? 'enabled' : 'disabled'}`
+        )
 
         const { apiLinterService, mcpService } = createServices(config, logger)
 
@@ -91,7 +97,12 @@ async function main() {
                 .catch((error) =>
                     logger.error('Error closing MCP handler', { error })
                 )
-                .finally(() => httpServer.close(() => process.exit(0)))
+                .finally(() =>
+                    // Flush telemetry once in-flight requests have ended.
+                    httpServer.close(() =>
+                        shutdownTelemetry().finally(() => process.exit(0))
+                    )
+                )
         }
         process.once('SIGTERM', () => shutdown('SIGTERM'))
         process.once('SIGINT', () => shutdown('SIGINT'))
