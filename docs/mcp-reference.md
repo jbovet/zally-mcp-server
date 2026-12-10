@@ -6,7 +6,7 @@ What an MCP client sees when it connects to `POST /mcp` (or to the stdio server)
 
 | | |
 | --- | --- |
-| Server | API Linter (Zally): `ApiLinterServer-Integration` 0.0.1 |
+| Server | API Linter (Zally): `ApiLinterServer-Integration` 0.1.0 |
 | Protocol | `2026-07-28`; older clients through `initialize` |
 | Capabilities | `completions`, `prompts`, `resources`, `tools` |
 

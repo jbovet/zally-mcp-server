@@ -1,6 +1,6 @@
 {
     "name": "zally-mcp-server",
-    "version": "0.0.1",
+    "version": "0.1.0",
     "description": "The OpenAPI MCP Server powers seamless communication between LLM and REST APIs by implementing the Model Context Protocol (MCP).",
     "author": "Jose Bovet Derpich jose.bovet@gmail.com",
     "license": "MIT",
