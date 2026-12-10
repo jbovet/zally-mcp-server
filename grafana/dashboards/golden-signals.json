@@ -42,10 +42,10 @@
                     "uid": "prometheus"
                 },
                 "query": {
-                    "query": "label_values(mcp_server_operation_duration_seconds_count, service_name)",
+                    "query": "label_values(nodejs_eventloop_utilization_ratio, service_name)",
                     "refId": "service"
                 },
-                "definition": "label_values(mcp_server_operation_duration_seconds_count, service_name)",
+                "definition": "label_values(nodejs_eventloop_utilization_ratio, service_name)",
                 "current": {
                     "text": "zally-mcp-server",
                     "value": "zally-mcp-server"
@@ -404,7 +404,7 @@
         {
             "type": "stat",
             "title": "Circuit breaker",
-            "description": "State of the circuit breaker in front of the API linter (Zally)",
+            "description": "State of the circuit breaker in front of the API linter (Zally): the worst state of the last interval, so an opening shorter than the step still shows",
             "id": 7,
             "datasource": {
                 "type": "prometheus",
@@ -422,7 +422,7 @@
                         "type": "prometheus",
                         "uid": "prometheus"
                     },
-                    "expr": "2 * max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"open\"}) + max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"half_open\"})",
+                    "expr": "max(2 * max_over_time(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"open\"}[$__interval]) or max_over_time(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"half_open\"}[$__interval]) or 2 * max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"open\"}) + max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"half_open\"}))",
                     "legendFormat": "",
                     "refId": "A",
                     "range": true,
@@ -1532,7 +1532,7 @@
         {
             "type": "timeseries",
             "title": "API linter circuit breaker and retries",
-            "description": "Circuit breaker state (0 closed, 1 half-open, 2 open) and retries of calls to Zally per second",
+            "description": "Circuit breaker state (0 closed, 1 half-open, 2 open; the worst state of each interval) and retries of calls to Zally per second",
             "id": 26,
             "datasource": {
                 "type": "prometheus",
@@ -1550,7 +1550,7 @@
                         "type": "prometheus",
                         "uid": "prometheus"
                     },
-                    "expr": "2 * max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"open\"}) + max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"half_open\"})",
+                    "expr": "max(2 * max_over_time(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"open\"}[$__interval]) or max_over_time(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"half_open\"}[$__interval]) or 2 * max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"open\"}) + max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"half_open\"}))",
                     "legendFormat": "circuit state",
                     "refId": "A",
                     "range": true,
