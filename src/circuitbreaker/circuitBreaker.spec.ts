@@ -68,6 +68,27 @@ describe('CircuitBreaker', () => {
         expect(breaker.getFailureCount()).toBe(0)
     })
 
+    it('reports every state change to onStateChange', async () => {
+        const onStateChange = jest.fn()
+        const breaker = new CircuitBreaker({
+            failureThreshold: 1,
+            resetTimeout: 1000,
+            onStateChange,
+        })
+        await run(breaker, succeed)
+        expect(onStateChange).not.toHaveBeenCalled()
+
+        await run(breaker, fail)
+        jest.advanceTimersByTime(1000)
+        await run(breaker, succeed)
+
+        expect(onStateChange.mock.calls).toEqual([
+            [CircuitBreakerState.OPEN],
+            [CircuitBreakerState.HALF_OPEN],
+            [CircuitBreakerState.CLOSED],
+        ])
+    })
+
     it('half-opens after resetTimeout: a success closes it, a failure reopens it', async () => {
         const breaker = new CircuitBreaker({
             failureThreshold: 1,

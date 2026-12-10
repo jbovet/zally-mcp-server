@@ -15,6 +15,7 @@ import {
 import axios, { AxiosError, AxiosRequestConfig } from 'axios'
 import { AppLogger } from './logger'
 import { withSpan } from './tracing'
+import { Metrics, Outcome } from './metrics'
 
 /**
  * Configuration options for the ApiLinterHTTPClient
@@ -58,7 +59,9 @@ export class ApiLinterHTTPClient {
         this.circuitBreaker = new CircuitBreaker({
             ...options.circuitBreakerOptions,
             isFailure: isUpstreamFailure,
+            onStateChange: Metrics.recordCircuitBreakerState,
         })
+        Metrics.recordCircuitBreakerState(this.circuitBreaker.getState())
         this.requestConfig = {
             timeout: options.timeout || 10000, // 10 seconds default timeout
         }
@@ -154,7 +157,8 @@ export class ApiLinterHTTPClient {
      * Runs one request to Zally behind the circuit breaker and the retries,
      * and maps failures to ApiLinter errors. Inside a trace it gets an
      * `apilinter.<operation>` span that groups the HTTP attempts and records
-     * how many there were and the circuit breaker state.
+     * how many there were and the circuit breaker state, and its duration
+     * and outcome go to the `apilinter` metrics.
      * @param operation - Operation name, for logs, spans and the resilience helpers
      * @param description - What the request does, for error messages
      * @param request - One attempt of the request
@@ -172,7 +176,10 @@ export class ApiLinterHTTPClient {
                     this.circuitBreaker.getState(),
             },
             async (span) => {
+                const started = performance.now()
                 let attempts = 0
+                let outcome: Outcome = 'success'
+                let errorType: string | undefined
                 try {
                     return await this.circuitBreaker.execute(
                         () =>
@@ -194,9 +201,12 @@ export class ApiLinterHTTPClient {
                         error,
                         description
                     )
+                    errorType = apiLinterError.name
                     if (isUpstreamFailure(apiLinterError)) {
+                        outcome = 'failure'
                         this.logger?.error(`Error ${description}`, { error })
                     } else {
+                        outcome = 'rejected'
                         this.logger?.warn(`Request rejected ${description}`, {
                             error: apiLinterError.message,
                         })
@@ -204,6 +214,13 @@ export class ApiLinterHTTPClient {
                     throw apiLinterError
                 } finally {
                     span?.setAttribute('apilinter.attempts', attempts)
+                    Metrics.recordApiLinterCall(
+                        operation,
+                        outcome,
+                        performance.now() - started,
+                        attempts,
+                        errorType
+                    )
                 }
             }
         )

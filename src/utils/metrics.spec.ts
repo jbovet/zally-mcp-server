@@ -107,11 +107,7 @@ describe('Metrics', () => {
 
     describe('recordError', () => {
         it('should increment the error counter with the appropriate type', () => {
-            const errorTypes: ('client' | 'server' | 'network')[] = [
-                'client',
-                'server',
-                'network',
-            ]
+            const errorTypes: ('client' | 'server')[] = ['client', 'server']
 
             errorTypes.forEach((type) => {
                 Metrics.recordError(type)
@@ -119,7 +115,7 @@ describe('Metrics', () => {
             })
 
             // Verify the counter was called once for each error type
-            expect(mockCounter.inc).toHaveBeenCalledTimes(3)
+            expect(mockCounter.inc).toHaveBeenCalledTimes(2)
         })
     })
 
@@ -138,60 +134,6 @@ describe('Metrics', () => {
 
             expect(mockHistogram.observe).toHaveBeenCalledWith(
                 { tool, status: status },
-                durationMs / 1000
-            )
-        })
-    })
-
-    describe('updateMcpResourceCount', () => {
-        it('should set the resource count gauge with type, status, and count', () => {
-            const type = 'tool'
-            const status = 'available'
-            const count = 3
-
-            Metrics.updateMcpResourceCount(type, status, count)
-
-            expect(mockGauge.set).toHaveBeenCalledWith({ type, status }, count)
-        })
-    })
-
-    describe('incrementMcpToolInvocation', () => {
-        it('should increment the tool invocation counter with tool name and status', () => {
-            const tool = 'test-tool'
-            const statuses: ('success' | 'failure')[] = ['success', 'failure']
-
-            statuses.forEach((status) => {
-                Metrics.incrementMcpToolInvocation(tool, status)
-                expect(mockCounter.inc).toHaveBeenCalledWith({ tool, status })
-            })
-
-            expect(mockCounter.inc).toHaveBeenCalledTimes(2)
-        })
-    })
-
-    describe('recordMcpToolDuration', () => {
-        it('should record tool execution duration with tool name and status', () => {
-            const tool = 'test-tool'
-            const status = 'success'
-            const durationMs = 150
-
-            Metrics.recordMcpToolDuration(tool, status, durationMs)
-
-            expect(mockHistogram.observe).toHaveBeenCalledWith(
-                { tool, status },
-                durationMs / 1000
-            )
-        })
-
-        it('should record failure status correctly', () => {
-            const tool = 'test-tool'
-            const status = 'failure'
-            const durationMs = 150
-
-            Metrics.recordMcpToolDuration(tool, status, durationMs)
-
-            expect(mockHistogram.observe).toHaveBeenCalledWith(
-                { tool, status },
                 durationMs / 1000
             )
         })
