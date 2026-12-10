@@ -1,0 +1,77 @@
+# Alerting rules for zally-mcp-server, on the metrics its /metrics endpoint
+# exposes to a Prometheus that scrapes it. Add this file to `rule_files` in
+# prometheus.yml. The OTLP metrics (Grafana dashboard) have other names.
+#
+# Check and test them with promtool, e.g. through Docker:
+#   docker run --rm -v "$PWD/prometheus:/rules:ro" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /rules/alerts.test.yml
+groups:
+    - name: zally-mcp-server
+      rules:
+          # Failures only: a rejected call (e.g. a specification that is not
+          # valid YAML or JSON) is the caller's problem, not the server's.
+          - alert: ZallyMcpToolFailureRatioHigh
+            expr: |
+                sum by (job) (rate(mcp_tool_invocations_total{status="failure"}[5m]))
+                  /
+                sum by (job) (rate(mcp_tool_invocations_total[5m]))
+                > 0.05
+            for: 5m
+            labels:
+                severity: critical
+            annotations:
+                summary: More than 5% of MCP tool calls fail
+                description: >-
+                    {{ $value | humanizePercentage }} of the tool calls on
+                    {{ $labels.job }} failed over the last 5 minutes. Failures
+                    are the API linter (Zally) being unreachable or failing,
+                    its circuit breaker being open, or a bug: check Zally and
+                    the server logs.
+
+          # The circuit opens after APILINTER_FAILURE_THRESHOLD failures in a
+          # row and turns half-open after APILINTER_RESET_TIMEOUT (30 s); a
+          # failing Zally opens it again. max_over_time keeps the alert firing
+          # through those half-open moments instead of resolving each time.
+          - alert: ZallyMcpApiLinterCircuitOpen
+            expr: max_over_time(apilinter_circuit_breaker_state{state="open"}[5m]) == 1
+            labels:
+                severity: critical
+            annotations:
+                summary: The circuit breaker in front of the API linter (Zally) is open
+                description: >-
+                    {{ $labels.instance }} stopped calling Zally after
+                    repeated failures: every tool call that needs it fails
+                    fast. Check that Zally is up and reachable at
+                    APILINTER_URL.
+
+          - alert: ZallyMcpToolLatencyHigh
+            expr: |
+                histogram_quantile(0.95,
+                  sum by (job, tool, le) (rate(mcp_tool_duration_seconds_bucket[5m]))
+                ) > 2.5
+            for: 10m
+            labels:
+                severity: warning
+            annotations:
+                summary: MCP tool calls are slow
+                description: >-
+                    The 95th percentile of {{ $labels.tool }} calls on
+                    {{ $labels.job }} is {{ $value | humanizeDuration }}
+                    (a validation usually takes 20-150 ms). Look at the API
+                    linter latency (apilinter_request_duration_seconds) and
+                    retries (apilinter_retries_total).
+
+          # prom-client measures the event loop delay with a 10 ms resolution
+          # and resets it at every scrape: about 10 ms is normal.
+          - alert: ZallyMcpEventLoopLagHigh
+            expr: nodejs_eventloop_lag_p99_seconds > 0.1
+            for: 5m
+            labels:
+                severity: warning
+            annotations:
+                summary: The Node.js event loop of zally-mcp-server is lagging
+                description: >-
+                    The 99th percentile of the event loop delay on
+                    {{ $labels.instance }} is {{ $value | humanizeDuration }}:
+                    CPU-bound work (e.g. very large specifications) delays
+                    every request on that instance.

@@ -125,7 +125,8 @@ export class StreamableHttpController {
     }
 
     /**
-     * Records metrics and a debug log line when the response finishes, so
+     * Counts the request as in flight until its response finishes or the
+     * connection closes, then records metrics and a debug log line, so
      * requests rejected by the checks below are counted too.
      */
     private trackRequest(
@@ -135,6 +136,12 @@ export class StreamableHttpController {
     ): void {
         const requestId = req.headers['x-request-id'] || `req-${Date.now()}`
         const startTime = Date.now()
+
+        // 'close' also covers clients that disconnect before the response
+        // ends; whichever comes first ends the request, once
+        const endRequest = Metrics.startMcpRequest(req.method)
+        res.once('finish', endRequest)
+        res.once('close', endRequest)
 
         res.on('finish', () => {
             const status = res.statusCode < 400 ? 'success' : 'error'

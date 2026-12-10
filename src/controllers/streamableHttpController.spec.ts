@@ -22,6 +22,7 @@ jest.mock('../utils/metrics', () => ({
         recordError: jest.fn(),
         recordMcpRequest: jest.fn(),
         recordRejectedRequest: jest.fn(),
+        startMcpRequest: jest.fn(),
     },
 }))
 
@@ -63,8 +64,17 @@ describe('StreamableHttpController', () => {
     let baseUrl: string
     let origin: string
 
+    /** The functions that ended each request, in order. */
+    let endRequest: jest.Mock[]
+
     beforeEach(async () => {
         jest.clearAllMocks()
+        endRequest = []
+        jest.mocked(Metrics.startMcpRequest).mockImplementation(() => {
+            const end = jest.fn()
+            endRequest.push(end)
+            return end
+        })
         logger = {
             error: jest.fn(),
             warn: jest.fn(),
@@ -162,6 +172,25 @@ describe('StreamableHttpController', () => {
                 )
             }
         )
+    })
+
+    it('counts every request in flight, rejected ones included', async () => {
+        await request(origin)
+            .post('/mcp')
+            .set('Accept', ACCEPT)
+            .set('MCP-Protocol-Version', '2025-06-18')
+            .send(legacyCall(1, 'tools/list'))
+        await request(origin)
+            .post('/mcp')
+            .set('Origin', 'https://evil.example.com')
+            .send(legacyCall(2, 'tools/list'))
+
+        expect(Metrics.startMcpRequest).toHaveBeenCalledTimes(2)
+        expect(Metrics.startMcpRequest).toHaveBeenCalledWith('POST')
+        // Ended on 'finish' and on 'close'; Metrics counts the first only
+        for (const end of endRequest) {
+            expect(end).toHaveBeenCalled()
+        }
     })
 
     it('serves concurrent requests independently', async () => {

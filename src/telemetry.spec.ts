@@ -1,5 +1,7 @@
 import type { IncomingMessage } from 'http'
+import { MeterProvider, MetricReader } from '@opentelemetry/sdk-metrics'
 import {
+    createInstrumentations,
     isTelemetryEnabled,
     isTelemetryStarted,
     isUntracedRequest,
@@ -83,6 +85,68 @@ describe('isUntracedRequest', () => {
 
     it.each(['/mcp', '/healthz', '/'])('traces %s', (url) => {
         expect(isUntracedRequest(request(url))).toBe(false)
+    })
+})
+
+type Instrumentation = Extract<
+    ReturnType<typeof createInstrumentations>[number],
+    { instrumentationName: string }
+>
+
+describe('createInstrumentations', () => {
+    const RUNTIME = '@opentelemetry/instrumentation-runtime-node'
+    let created: Instrumentation[] = []
+
+    const instrumentations = (metrics: boolean) => {
+        created = createInstrumentations({ metrics }).flat()
+        return created
+    }
+    const names = (list: Instrumentation[]) =>
+        list.map((instrumentation) => instrumentation.instrumentationName)
+
+    afterEach(() =>
+        created.forEach((instrumentation) => instrumentation.disable())
+    )
+
+    it('traces HTTP and Express, with Node.js runtime metrics when metrics are exported', () => {
+        expect(names(instrumentations(true))).toEqual([
+            '@opentelemetry/instrumentation-http',
+            '@opentelemetry/instrumentation-express',
+            RUNTIME,
+        ])
+    })
+
+    it('leaves the runtime metrics out when metrics are not exported', () => {
+        expect(names(instrumentations(false))).not.toContain(RUNTIME)
+    })
+
+    it('records event loop, heap and garbage collection metrics', async () => {
+        class TestReader extends MetricReader {
+            protected async onForceFlush() {}
+            protected async onShutdown() {}
+        }
+        const reader = new TestReader()
+        const runtime = instrumentations(true).find(
+            (instrumentation) => instrumentation.instrumentationName === RUNTIME
+        )!
+        runtime.setMeterProvider(new MeterProvider({ readers: [reader] }))
+        // The event loop delay needs a few samples (one every 10 ms)
+        await new Promise((resolve) => setTimeout(resolve, 100))
+
+        const { resourceMetrics } = await reader.collect()
+        const recorded = resourceMetrics.scopeMetrics
+            .flatMap((scope) => scope.metrics)
+            .filter((metric) => metric.dataPoints.length > 0)
+            .map((metric) => metric.descriptor.name)
+
+        expect(recorded).toEqual(
+            expect.arrayContaining([
+                'nodejs.eventloop.delay.p99',
+                'nodejs.eventloop.utilization',
+                'v8js.memory.heap.used',
+                'v8js.memory.heap.space.size',
+            ])
+        )
     })
 })
 

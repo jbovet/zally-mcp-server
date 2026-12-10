@@ -34,11 +34,16 @@ services:
     # OpenTelemetry backend for local development: an OTLP collector with
     # Tempo (traces), Prometheus (metrics), Loki (logs) and Grafana in one image.
     # Grafana: http://localhost:3001 (Explore > Tempo, service zally-mcp-server)
+    # Dashboards > Zally MCP server > golden signals
     otel-lgtm:
         image: grafana/otel-lgtm:0.42.0
         environment:
             # Also forward every trace to Jaeger (OTLP HTTP)
             - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318
+        volumes:
+            # One more dashboard provider, beside the image's own
+            - ./grafana/provisioning/dashboards.yaml:/otel-lgtm/grafana/conf/provisioning/dashboards/zally-mcp-server.yaml:ro
+            - ./grafana/dashboards:/otel-lgtm/dashboards/zally-mcp-server:ro
         ports:
             - '3001:3000' # Grafana (3000 is taken by mcp-server)
             - '4317:4317' # OTLP gRPC
@@ -64,6 +69,9 @@ services:
             - OTEL_SERVICE_NAME=zally-mcp-server
             - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-lgtm:4318
             - OTEL_RESOURCE_ATTRIBUTES=deployment.environment.name=local
+            # Export metrics every 15 s instead of 60 s, so the dashboard
+            # follows local traffic closely
+            - OTEL_METRIC_EXPORT_INTERVAL=15000
         ports:
             - '3000:3000'
         depends_on:
