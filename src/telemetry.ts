@@ -1,10 +1,11 @@
 import type { IncomingMessage } from 'http'
-import { NodeSDK } from '@opentelemetry/sdk-node'
+import { NodeSDK, NodeSDKConfiguration } from '@opentelemetry/sdk-node'
 import { HttpInstrumentation } from '@opentelemetry/instrumentation-http'
 import {
     ExpressInstrumentation,
     ExpressLayerType,
 } from '@opentelemetry/instrumentation-express'
+import { RuntimeNodeInstrumentation } from '@opentelemetry/instrumentation-runtime-node'
 
 type Env = NodeJS.ProcessEnv
 
@@ -84,15 +85,44 @@ export function isUntracedRequest(request: IncomingMessage): boolean {
 }
 
 /**
- * Builds the SDK. Exporters, sampler, propagators and resource come from the
- * standard OTEL_* variables; the instrumentations are fixed:
+ * The instrumentations, fixed:
  * - HTTP: server spans for /mcp and client spans for the calls to Zally
  *   (which also carry `traceparent`). Outgoing calls are traced only inside
  *   a trace, so background health checks do not start traces of their own.
  * - Express: names server spans by route (`POST /mcp`); middleware layers are
  *   skipped.
+ * - Node.js runtime, when metrics are exported: event loop delay and
+ *   utilization, heap and garbage collection (`nodejs.*`, `v8js.*`). The
+ *   saturation signals of OTLP-only deployments and of stdio, which has no
+ *   /metrics endpoint.
  * The MCP spans and the `mcp.server.operation.duration` metric come from the
  * MCP SDK itself (`openTelemetry: true` in McpService).
+ */
+export function createInstrumentations({
+    metrics,
+}: {
+    /** Whether metrics are exported. */
+    metrics: boolean
+}): NodeSDKConfiguration['instrumentations'] {
+    return [
+        new HttpInstrumentation({
+            ignoreIncomingRequestHook: isUntracedRequest,
+            requireParentforOutgoingSpans: true,
+        }),
+        new ExpressInstrumentation({
+            ignoreLayersType: [
+                ExpressLayerType.MIDDLEWARE,
+                ExpressLayerType.ROUTER,
+            ],
+        }),
+        ...(metrics ? [new RuntimeNodeInstrumentation()] : []),
+    ]
+}
+
+/**
+ * Builds the SDK. Exporters, sampler, propagators and resource come from the
+ * standard OTEL_* variables; the instrumentations from
+ * {@link createInstrumentations}.
  */
 export function createTelemetrySdk(env: Env = process.env): NodeSDK {
     const serviceNameSet =
@@ -106,18 +136,9 @@ export function createTelemetrySdk(env: Env = process.env): NodeSDK {
         ...(off.includes('traces') ? { spanProcessors: [] } : {}),
         ...(off.includes('metrics') ? { metricReaders: [] } : {}),
         ...(off.includes('logs') ? { logRecordProcessors: [] } : {}),
-        instrumentations: [
-            new HttpInstrumentation({
-                ignoreIncomingRequestHook: isUntracedRequest,
-                requireParentforOutgoingSpans: true,
-            }),
-            new ExpressInstrumentation({
-                ignoreLayersType: [
-                    ExpressLayerType.MIDDLEWARE,
-                    ExpressLayerType.ROUTER,
-                ],
-            }),
-        ],
+        instrumentations: createInstrumentations({
+            metrics: !off.includes('metrics'),
+        }),
     })
 }
 

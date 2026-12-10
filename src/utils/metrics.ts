@@ -5,6 +5,7 @@ import {
     Histogram as OtelHistogram,
     MeterProvider,
     metrics as otelMetrics,
+    UpDownCounter as OtelUpDownCounter,
 } from '@opentelemetry/api'
 import { CircuitBreakerState } from '../circuitbreaker/circuitBreaker'
 
@@ -14,12 +15,18 @@ const register = new client.Registry()
 // Add default metrics
 client.collectDefaultMetrics({ register })
 
+/**
+ * Buckets of every duration histogram, in seconds. Fine around 20-150 ms,
+ * where most validations land, up to the 30 s a call with retries can take.
+ */
+const DURATION_BUCKETS = [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30]
+
 // HTTP request duration metric
 const httpRequestDurationMicroseconds = new client.Histogram({
     name: 'http_request_duration_seconds',
     help: 'Duration of HTTP requests in seconds',
     labelNames: ['method', 'route', 'status_code'],
-    buckets: [0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10],
+    buckets: DURATION_BUCKETS,
 })
 
 // HTTP request counter
@@ -48,7 +55,7 @@ const mcpToolDurationMicroseconds = new client.Histogram({
     name: 'mcp_tool_duration_seconds',
     help: 'Duration of MCP tool executions in seconds',
     labelNames: ['tool', 'status'],
-    buckets: [0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10, 30],
+    buckets: DURATION_BUCKETS,
 })
 
 // Use a counter instead of a gauge
@@ -57,6 +64,28 @@ const mcpRequestCounter = new client.Counter({
     help: 'Total number of MCP client requests',
     labelNames: ['transport', 'status'],
 })
+
+// MCP requests being served right now: saturation of the HTTP transport
+const mcpRequestsInFlight = new client.Gauge({
+    name: 'mcp_requests_in_flight',
+    help: 'MCP requests over HTTP (/mcp) being served right now',
+})
+
+/** Route the in-flight requests are counted on. */
+const MCP_ROUTE = '/mcp'
+
+/** HTTP methods OpenTelemetry names as they are; any other is _OTHER. */
+const KNOWN_HTTP_METHODS = new Set([
+    'CONNECT',
+    'DELETE',
+    'GET',
+    'HEAD',
+    'OPTIONS',
+    'PATCH',
+    'POST',
+    'PUT',
+    'TRACE',
+])
 
 // MCP requests rejected before reaching the MCP handler
 const mcpRejectedRequestCounter = new client.Counter({
@@ -76,16 +105,11 @@ export type RejectionReason = 'invalid_host' | 'invalid_origin' | 'rate_limit'
 export type Outcome = 'success' | 'rejected' | 'failure'
 
 // Calls to the API linter (Zally): the dependency every tool relies on.
-// Finer buckets than the HTTP ones: a validation usually takes 20-150 ms.
-const API_LINTER_BUCKETS = [
-    0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30,
-]
-
 const apiLinterRequestDuration = new client.Histogram({
     name: 'apilinter_request_duration_seconds',
     help: 'Duration of calls to the API linter (Zally), retries included, by operation and outcome',
     labelNames: ['operation', 'outcome'],
-    buckets: API_LINTER_BUCKETS,
+    buckets: DURATION_BUCKETS,
 })
 
 const apiLinterRetryCounter = new client.Counter({
@@ -113,15 +137,16 @@ register.registerMetric(errorCounter)
 register.registerMetric(mcpToolInvocationCounter)
 register.registerMetric(mcpToolDurationMicroseconds)
 register.registerMetric(mcpRequestCounter)
+register.registerMetric(mcpRequestsInFlight)
 register.registerMetric(apiLinterRequestDuration)
 register.registerMetric(apiLinterRetryCounter)
 register.registerMetric(apiLinterCircuitState)
 
 /**
- * The same API linter signals as OpenTelemetry instruments, exported over
- * OTLP when telemetry is on (no-ops otherwise). Created again whenever the
- * global meter provider changes, so instruments made before the SDK started
- * do not stay no-ops.
+ * The API linter signals and the in-flight requests as OpenTelemetry
+ * instruments, exported over OTLP when telemetry is on (no-ops otherwise).
+ * Created again whenever the global meter provider changes, so instruments
+ * made before the SDK started do not stay no-ops.
  */
 let otel:
     | {
@@ -129,6 +154,7 @@ let otel:
           duration: OtelHistogram
           retries: OtelCounter
           circuitState: OtelGauge
+          activeRequests: OtelUpDownCounter
       }
     | undefined
 
@@ -142,7 +168,7 @@ function otelInstruments() {
                 unit: 's',
                 description:
                     'Duration of calls to the API linter (Zally), retries included',
-                advice: { explicitBucketBoundaries: API_LINTER_BUCKETS },
+                advice: { explicitBucketBoundaries: DURATION_BUCKETS },
             }),
             retries: meter.createCounter('apilinter.retries', {
                 unit: '{retry}',
@@ -154,6 +180,16 @@ function otelInstruments() {
                 description:
                     'State of the circuit breaker in front of the API linter: 1 for the current state, 0 for the others',
             }),
+            // The semantic conventions' name; the HTTP instrumentation does
+            // not record it
+            activeRequests: meter.createUpDownCounter(
+                'http.server.active_requests',
+                {
+                    unit: '{request}',
+                    description:
+                        'MCP requests over HTTP (/mcp) being served right now',
+                }
+            ),
         }
     }
     return otel
@@ -203,6 +239,36 @@ export const Metrics = {
     // Record MCP request
     recordMcpRequest: (transport: string, status: 'success' | 'error') => {
         mcpRequestCounter.inc({ transport, status })
+    },
+
+    /**
+     * Counts a request to /mcp as in flight until the returned function is
+     * called. Call it on both `finish` and `close`: only the first call
+     * counts, so a request is never counted out twice.
+     * @param method - HTTP method of the request
+     * @returns Ends the request
+     */
+    startMcpRequest: (method: string): (() => void) => {
+        const upperCase = method.toUpperCase()
+        const attributes = {
+            'http.request.method': KNOWN_HTTP_METHODS.has(upperCase)
+                ? upperCase
+                : '_OTHER',
+            'http.route': MCP_ROUTE,
+        }
+        // The instrument the request was counted in, even if the meter
+        // provider changes before it ends
+        const { activeRequests } = otelInstruments()
+        mcpRequestsInFlight.inc()
+        activeRequests.add(1, attributes)
+
+        let ended = false
+        return () => {
+            if (ended) return
+            ended = true
+            mcpRequestsInFlight.dec()
+            activeRequests.add(-1, attributes)
+        }
     },
 
     // Record an MCP request rejected by a security check

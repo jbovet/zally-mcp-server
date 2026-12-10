@@ -1,0 +1,134 @@
+# Unit tests of alerts.yml: promtool test rules prometheus/alerts.test.yml
+rule_files:
+    - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+    # 10% of the tool calls fail: fires after 5 minutes.
+    - interval: 1m
+      input_series:
+          - series: 'mcp_tool_invocations_total{job="zally-mcp-server",tool="validate_api_specification",status="success"}'
+            values: '0+90x20'
+          - series: 'mcp_tool_invocations_total{job="zally-mcp-server",tool="validate_api_specification",status="failure"}'
+            values: '0+10x20'
+      alert_rule_test:
+          - eval_time: 4m
+            alertname: ZallyMcpToolFailureRatioHigh
+            exp_alerts: []
+          - eval_time: 12m
+            alertname: ZallyMcpToolFailureRatioHigh
+            exp_alerts:
+                - exp_labels:
+                      severity: critical
+                      job: zally-mcp-server
+                  exp_annotations:
+                      summary: More than 5% of MCP tool calls fail
+                      description: >-
+                          10% of the tool calls on zally-mcp-server failed over
+                          the last 5 minutes. Failures are the API linter (Zally)
+                          being unreachable or failing, its circuit breaker
+                          being open, or a bug: check Zally and the server logs.
+
+    # Rejections, however many, are not failures.
+    - interval: 1m
+      input_series:
+          - series: 'mcp_tool_invocations_total{job="zally-mcp-server",tool="validate_api_specification",status="success"}'
+            values: '0+10x20'
+          - series: 'mcp_tool_invocations_total{job="zally-mcp-server",tool="validate_api_specification",status="rejected"}'
+            values: '0+90x20'
+      alert_rule_test:
+          - eval_time: 15m
+            alertname: ZallyMcpToolFailureRatioHigh
+            exp_alerts: []
+
+    # Open for 30 s, half-open, open again: keeps firing in between, and
+    # resolves 5 minutes after the circuit last was open.
+    - interval: 30s
+      input_series:
+          - series: 'apilinter_circuit_breaker_state{instance="mcp:3000",job="zally-mcp-server",state="open"}'
+            values: '0 0 1 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0'
+      alert_rule_test:
+          - eval_time: 30s
+            alertname: ZallyMcpApiLinterCircuitOpen
+            exp_alerts: []
+          - eval_time: 90s
+            alertname: ZallyMcpApiLinterCircuitOpen
+            exp_alerts: &circuit_open
+                - exp_labels:
+                      severity: critical
+                      instance: mcp:3000
+                      job: zally-mcp-server
+                      state: open
+                  exp_annotations:
+                      summary: The circuit breaker in front of the API linter (Zally) is open
+                      description: >-
+                          mcp:3000 stopped calling Zally after repeated
+                          failures: every tool call that needs it fails fast.
+                          Check that Zally is up and reachable at APILINTER_URL.
+          - eval_time: 150s
+            alertname: ZallyMcpApiLinterCircuitOpen
+            exp_alerts: *circuit_open
+          - eval_time: 7m
+            alertname: ZallyMcpApiLinterCircuitOpen
+            exp_alerts: *circuit_open
+          - eval_time: 9m
+            alertname: ZallyMcpApiLinterCircuitOpen
+            exp_alerts: []
+
+    # Every validation takes 3-4 s: fires after 10 minutes, per tool.
+    - interval: 1m
+      input_series:
+          - series: 'mcp_tool_duration_seconds_bucket{job="zally-mcp-server",tool="validate_api_specification",status="success",le="2.5"}'
+            values: '0x20'
+          - series: 'mcp_tool_duration_seconds_bucket{job="zally-mcp-server",tool="validate_api_specification",status="success",le="5"}'
+            values: '0+10x20'
+          - series: 'mcp_tool_duration_seconds_bucket{job="zally-mcp-server",tool="validate_api_specification",status="success",le="+Inf"}'
+            values: '0+10x20'
+          - series: 'mcp_tool_duration_seconds_bucket{job="zally-mcp-server",tool="list_rules",status="success",le="0.05"}'
+            values: '0+10x20'
+          - series: 'mcp_tool_duration_seconds_bucket{job="zally-mcp-server",tool="list_rules",status="success",le="+Inf"}'
+            values: '0+10x20'
+      alert_rule_test:
+          - eval_time: 8m
+            alertname: ZallyMcpToolLatencyHigh
+            exp_alerts: []
+          - eval_time: 15m
+            alertname: ZallyMcpToolLatencyHigh
+            exp_alerts:
+                - exp_labels:
+                      severity: warning
+                      job: zally-mcp-server
+                      tool: validate_api_specification
+                  exp_annotations:
+                      summary: MCP tool calls are slow
+                      description: >-
+                          The 95th percentile of validate_api_specification
+                          calls on zally-mcp-server is 4.875s (a validation
+                          usually takes 20-150 ms). Look at the API linter
+                          latency (apilinter_request_duration_seconds) and
+                          retries (apilinter_retries_total).
+
+    # A busy loop for 6 minutes fires; a single slow scrape does not.
+    - interval: 1m
+      input_series:
+          - series: 'nodejs_eventloop_lag_p99_seconds{instance="mcp:3000",job="zally-mcp-server"}'
+            values: '0.012 0.5 0.012 0.25 0.3 0.25 0.3 0.25 0.3 0.25'
+      alert_rule_test:
+          - eval_time: 2m
+            alertname: ZallyMcpEventLoopLagHigh
+            exp_alerts: []
+          - eval_time: 8m
+            alertname: ZallyMcpEventLoopLagHigh
+            exp_alerts:
+                - exp_labels:
+                      severity: warning
+                      instance: mcp:3000
+                      job: zally-mcp-server
+                  exp_annotations:
+                      summary: The Node.js event loop of zally-mcp-server is lagging
+                      description: >-
+                          The 99th percentile of the event loop delay on
+                          mcp:3000 is 300ms: CPU-bound work (e.g. very large
+                          specifications) delays every request on that
+                          instance.

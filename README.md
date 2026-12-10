@@ -168,6 +168,7 @@ POST /mcp                                   HTTP server span (http.route=/mcp)
 - **MCP spans and metrics** come from the MCP SDK and follow the [MCP semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/mcp/): `tools/call <tool>`, `prompts/get <prompt>`, `resources/read` (with `mcp.resource.uri`), and the `mcp.server.operation.duration` histogram. A client that sends trace context in `params._meta` becomes the parent of the MCP span.
 - **HTTP**: `http.server.request.duration` and `http.client.request.duration` metrics. `/health` and `/metrics` requests and the background Zally health checks are not traced.
 - **Zally calls**: `apilinter.request.duration` (by `apilinter.operation`, `apilinter.outcome` and `error.type`, retries included), `apilinter.retries` and the `apilinter.circuit_breaker.state` gauge, the same signals as the Prometheus `apilinter_*` metrics below.
+- **Saturation**: `http.server.active_requests`, the requests to `/mcp` being served, and the Node.js runtime metrics (event loop delay and utilization, heap, garbage collection) from `@opentelemetry/instrumentation-runtime-node`, over HTTP and stdio alike.
 - **Logs** written inside a trace carry its `trace_id` and `span_id`.
 - **Prometheus** `/metrics` is independent of OpenTelemetry.
 - **stdio** works the same way, rooted at the MCP span. Console exporter output goes to stderr with the logs.
@@ -182,7 +183,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 OTEL_METRICS_EXPORTER=none npm
 
 Then call a tool and open <http://localhost:16686> (service `zally-mcp-server`).
 
-Or run everything with Docker Compose: `docker compose up --build` starts Zally, the MCP server (<http://localhost:3000/mcp>) and [`grafana/otel-lgtm`](https://github.com/grafana/docker-otel-lgtm) (OTLP collector, Tempo, Prometheus and Grafana in one image). The MCP server exports traces and metrics to it; open Grafana at <http://localhost:3001> (Explore → Tempo for traces, Prometheus for `mcp_server_operation_duration_seconds` and `http_server_request_duration_seconds`). It also starts Jaeger: `otel-lgtm` forwards every trace to it, so the same traces are in the Jaeger UI at <http://localhost:16686>. OTLP is also published on `localhost:4317`/`4318`, so `npm run dev` on the host can export to the same backend.
+Or run everything with Docker Compose: `docker compose up --build` starts Zally, the MCP server (<http://localhost:3000/mcp>) and [`grafana/otel-lgtm`](https://github.com/grafana/docker-otel-lgtm) (OTLP collector, Tempo, Prometheus and Grafana in one image). The MCP server exports traces and metrics to it; open Grafana at <http://localhost:3001> (the [golden signals dashboard](#dashboard); Explore → Tempo for traces, Prometheus for `mcp_server_operation_duration_seconds` and `http_server_request_duration_seconds`). It also starts Jaeger: `otel-lgtm` forwards every trace to it, so the same traces are in the Jaeger UI at <http://localhost:16686>. OTLP is also published on `localhost:4317`/`4318`, so `npm run dev` on the host can export to the same backend.
 
 ## Golden signals
 
@@ -193,7 +194,9 @@ The four golden signals, in Prometheus (`/metrics`) and OpenTelemetry:
 | **Latency** | `http_request_duration_seconds`, `mcp_tool_duration_seconds`, `apilinter_request_duration_seconds` | `http.server.request.duration`, `mcp.server.operation.duration`, `apilinter.request.duration` |
 | **Traffic** | `http_requests_total` by `route` (the route pattern; `unmatched` for anything else, so random paths cannot add series), `mcp_tool_invocations_total` by `tool` | the same histograms' counts, per MCP method and tool |
 | **Errors** | `mcp_tool_invocations_total{status}`, `apilinter_request_duration_seconds{outcome}`, `mcp_requests_rejected_total{reason}`, `http_requests_total{status_code}` | `error.type` on the MCP and API linter durations |
-| **Saturation** | Node.js runtime (`nodejs_eventloop_lag_seconds`, heap, CPU), `apilinter_circuit_breaker_state`, `apilinter_retries_total` | `apilinter.circuit_breaker.state`, `apilinter.retries` |
+| **Saturation** | `mcp_requests_in_flight`, Node.js runtime (`nodejs_eventloop_lag_p99_seconds`, heap, CPU), `apilinter_circuit_breaker_state`, `apilinter_retries_total` | `http.server.active_requests` (`/mcp`), Node.js runtime (`nodejs.eventloop.delay.*`, `nodejs.eventloop.utilization`, `v8js.memory.heap.*`, `v8js.gc.duration`), `apilinter.circuit_breaker.state`, `apilinter.retries` |
+
+The Prometheus duration histograms share their buckets: 10, 25, 50, 100 and 250 ms, then 0.5, 1, 2.5, 5, 10 and 30 s, so the 20-150 ms a validation usually takes falls across several of them. The OpenTelemetry runtime metrics are exported whenever metrics are, so OTLP-only deployments and stdio, which has no `/metrics`, have a saturation signal too.
 
 Tool calls and API linter calls end in one of three outcomes: `success`, `rejected` (the request was refused, e.g. a specification that is not valid YAML or JSON: the caller's problem) or `failure` (Zally unreachable or failing, the circuit open, or a bug). Alert on `failure`, not on `rejected`. For example, the share of failed tool calls and an open circuit:
 
@@ -203,6 +206,33 @@ apilinter_circuit_breaker_state{state="open"} == 1
 ```
 
 `apilinter_*` metrics cover every call to Zally, the periodic health check (`operation="listRules"`) included.
+
+### Dashboard
+
+[grafana/dashboards/golden-signals.json](grafana/dashboards/golden-signals.json) is a Grafana dashboard of the four signals from the OTLP metrics, plus the latest traces from Tempo. `docker compose up --build` provisions it into `grafana/otel-lgtm` (with [grafana/provisioning/dashboards.yaml](grafana/provisioning/dashboards.yaml)): open Grafana at <http://localhost:3001>, then Dashboards → Zally MCP server → Zally MCP server - Golden signals. Compose exports metrics every 15 s (`OTEL_METRIC_EXPORT_INTERVAL=15000`), so the panels fill a minute or two after the first MCP calls. Elsewhere, import the JSON into a Grafana whose Prometheus receives the server's OTLP metrics (datasource uid `prometheus`) and whose Tempo has its traces (uid `tempo`).
+
+The OTLP names differ from the `/metrics` ones: dots become underscores and units become suffixes (`mcp_server_operation_duration_seconds`, `apilinter_request_duration_seconds`, `http_server_active_requests`, `nodejs_eventloop_delay_p99_seconds`), and attributes become labels (`mcp_method_name`, `gen_ai_tool_name`, `error_type`, `apilinter_outcome`). The MCP SDK sets `error_type="tool_error"` on every tool call that returned an error, rejections included, so the dashboard's Zally failure ratio, from `apilinter_outcome="failure"`, is the one that counts failures only.
+
+### Alerts
+
+[prometheus/alerts.yml](prometheus/alerts.yml) has Prometheus alerting rules on the `/metrics` names, for a Prometheus that scrapes the server (add the file to `rule_files`):
+
+| Alert | Fires when | Severity |
+|---|---|---|
+| `ZallyMcpToolFailureRatioHigh` | more than 5% of tool calls fail (`status="failure"`, not `rejected`) for 5 minutes | critical |
+| `ZallyMcpApiLinterCircuitOpen` | the circuit breaker in front of Zally was open in the last 5 minutes | critical |
+| `ZallyMcpToolLatencyHigh` | the p95 of a tool's calls is over 2.5 s for 10 minutes | warning |
+| `ZallyMcpEventLoopLagHigh` | the p99 event loop delay is over 100 ms for 5 minutes | warning |
+
+[prometheus/alerts.test.yml](prometheus/alerts.test.yml) holds unit tests for the rules. Check and test them with `promtool`, for example through Docker:
+
+```bash
+docker run --rm -v "$PWD/prometheus:/rules:ro" --entrypoint promtool prom/prometheus:v3.16.0 check rules /rules/alerts.yml
+```
+
+```bash
+docker run --rm -v "$PWD/prometheus:/rules:ro" --entrypoint promtool prom/prometheus:v3.16.0 test rules /rules/alerts.test.yml
+```
 
 ## Testing the Server
 

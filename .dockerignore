@@ -12,3 +12,5 @@ example
 *.md
 Dockerfile
 docker-compose.yml
+grafana
+prometheus

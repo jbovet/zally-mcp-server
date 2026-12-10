@@ -1,0 +1,1723 @@
+{
+    "uid": "zally-mcp-golden-signals",
+    "title": "Zally MCP server - Golden signals",
+    "description": "Latency, traffic, errors and saturation of zally-mcp-server, from its OTLP metrics and traces",
+    "tags": ["zally-mcp-server", "golden-signals", "opentelemetry"],
+    "editable": true,
+    "graphTooltip": 1,
+    "refresh": "30s",
+    "schemaVersion": 39,
+    "time": {
+        "from": "now-30m",
+        "to": "now"
+    },
+    "timepicker": {},
+    "timezone": "browser",
+    "version": 1,
+    "links": [],
+    "annotations": {
+        "list": [
+            {
+                "builtIn": 1,
+                "datasource": {
+                    "type": "grafana",
+                    "uid": "-- Grafana --"
+                },
+                "enable": true,
+                "hide": true,
+                "iconColor": "rgba(0, 211, 255, 1)",
+                "name": "Annotations & Alerts",
+                "type": "dashboard"
+            }
+        ]
+    },
+    "templating": {
+        "list": [
+            {
+                "name": "service",
+                "label": "Service",
+                "type": "query",
+                "datasource": {
+                    "type": "prometheus",
+                    "uid": "prometheus"
+                },
+                "query": {
+                    "query": "label_values(mcp_server_operation_duration_seconds_count, service_name)",
+                    "refId": "service"
+                },
+                "definition": "label_values(mcp_server_operation_duration_seconds_count, service_name)",
+                "current": {
+                    "text": "zally-mcp-server",
+                    "value": "zally-mcp-server"
+                },
+                "refresh": 1,
+                "sort": 1,
+                "includeAll": false,
+                "multi": false,
+                "hide": 0,
+                "options": []
+            }
+        ]
+    },
+    "panels": [
+        {
+            "type": "row",
+            "title": "Overview",
+            "id": 1,
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 0
+            },
+            "panels": []
+        },
+        {
+            "type": "stat",
+            "title": "Tool calls",
+            "description": "MCP tools/call requests per second",
+            "id": 2,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 0,
+                "y": 1
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum(rate(mcp_server_operation_duration_seconds_count{service_name=\"$service\", mcp_method_name=\"tools/call\"}[$__rate_interval]))",
+                    "legendFormat": "",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "reqps",
+                    "color": {
+                        "mode": "thresholds"
+                    },
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            }
+                        ]
+                    },
+                    "mappings": [],
+                    "decimals": 2
+                },
+                "overrides": []
+            },
+            "options": {
+                "reduceOptions": {
+                    "calcs": ["lastNotNull"],
+                    "fields": "",
+                    "values": false
+                },
+                "colorMode": "background",
+                "graphMode": "area",
+                "textMode": "value",
+                "justifyMode": "center",
+                "orientation": "auto"
+            }
+        },
+        {
+            "type": "stat",
+            "title": "Tool error ratio",
+            "description": "Share of tool calls that returned an error (error.type set). Includes rejections such as an invalid specification: the caller's problem. Zally failure ratio counts failures only",
+            "id": 3,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 4,
+                "y": 1
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "(sum(rate(mcp_server_operation_duration_seconds_count{service_name=\"$service\", mcp_method_name=\"tools/call\", error_type!=\"\"}[$__rate_interval])) or vector(0)) / sum(rate(mcp_server_operation_duration_seconds_count{service_name=\"$service\", mcp_method_name=\"tools/call\"}[$__rate_interval]))",
+                    "legendFormat": "",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "percentunit",
+                    "color": {
+                        "mode": "thresholds"
+                    },
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "blue",
+                                "value": null
+                            }
+                        ]
+                    },
+                    "mappings": [],
+                    "decimals": 1
+                },
+                "overrides": []
+            },
+            "options": {
+                "reduceOptions": {
+                    "calcs": ["lastNotNull"],
+                    "fields": "",
+                    "values": false
+                },
+                "colorMode": "background",
+                "graphMode": "area",
+                "textMode": "value",
+                "justifyMode": "center",
+                "orientation": "auto"
+            }
+        },
+        {
+            "type": "stat",
+            "title": "Zally failure ratio",
+            "description": "Share of calls to the API linter (Zally) that failed: unreachable, 5xx, timeout or circuit open. Rejections (an invalid specification) are not failures",
+            "id": 4,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 8,
+                "y": 1
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "(sum(rate(apilinter_request_duration_seconds_count{service_name=\"$service\", apilinter_outcome=\"failure\"}[$__rate_interval])) or vector(0)) / sum(rate(apilinter_request_duration_seconds_count{service_name=\"$service\"}[$__rate_interval]))",
+                    "legendFormat": "",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "percentunit",
+                    "color": {
+                        "mode": "thresholds"
+                    },
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "orange",
+                                "value": 0.01
+                            },
+                            {
+                                "color": "red",
+                                "value": 0.05
+                            }
+                        ]
+                    },
+                    "mappings": [],
+                    "decimals": 1
+                },
+                "overrides": []
+            },
+            "options": {
+                "reduceOptions": {
+                    "calcs": ["lastNotNull"],
+                    "fields": "",
+                    "values": false
+                },
+                "colorMode": "background",
+                "graphMode": "area",
+                "textMode": "value",
+                "justifyMode": "center",
+                "orientation": "auto"
+            }
+        },
+        {
+            "type": "stat",
+            "title": "p95 tool latency",
+            "description": "95th percentile of tools/call duration",
+            "id": 5,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 12,
+                "y": 1
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "histogram_quantile(0.95, sum by (le) (rate(mcp_server_operation_duration_seconds_bucket{service_name=\"$service\", mcp_method_name=\"tools/call\"}[$__rate_interval])))",
+                    "legendFormat": "",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "color": {
+                        "mode": "thresholds"
+                    },
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "orange",
+                                "value": 1
+                            },
+                            {
+                                "color": "red",
+                                "value": 2.5
+                            }
+                        ]
+                    },
+                    "mappings": []
+                },
+                "overrides": []
+            },
+            "options": {
+                "reduceOptions": {
+                    "calcs": ["lastNotNull"],
+                    "fields": "",
+                    "values": false
+                },
+                "colorMode": "background",
+                "graphMode": "area",
+                "textMode": "value",
+                "justifyMode": "center",
+                "orientation": "auto"
+            }
+        },
+        {
+            "type": "stat",
+            "title": "In flight",
+            "description": "MCP requests over HTTP (/mcp) being served right now",
+            "id": 6,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 16,
+                "y": 1
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum(http_server_active_requests{service_name=\"$service\"})",
+                    "legendFormat": "",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "color": {
+                        "mode": "thresholds"
+                    },
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "orange",
+                                "value": 50
+                            },
+                            {
+                                "color": "red",
+                                "value": 100
+                            }
+                        ]
+                    },
+                    "mappings": [],
+                    "decimals": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "reduceOptions": {
+                    "calcs": ["lastNotNull"],
+                    "fields": "",
+                    "values": false
+                },
+                "colorMode": "background",
+                "graphMode": "area",
+                "textMode": "value",
+                "justifyMode": "center",
+                "orientation": "auto"
+            }
+        },
+        {
+            "type": "stat",
+            "title": "Circuit breaker",
+            "description": "State of the circuit breaker in front of the API linter (Zally)",
+            "id": 7,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 4,
+                "w": 4,
+                "x": 20,
+                "y": 1
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "2 * max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"open\"}) + max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"half_open\"})",
+                    "legendFormat": "",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "none",
+                    "color": {
+                        "mode": "thresholds"
+                    },
+                    "thresholds": {
+                        "mode": "absolute",
+                        "steps": [
+                            {
+                                "color": "green",
+                                "value": null
+                            },
+                            {
+                                "color": "yellow",
+                                "value": 1
+                            },
+                            {
+                                "color": "red",
+                                "value": 2
+                            }
+                        ]
+                    },
+                    "mappings": [
+                        {
+                            "type": "value",
+                            "options": {
+                                "0": {
+                                    "text": "Closed",
+                                    "color": "green",
+                                    "index": 0
+                                },
+                                "1": {
+                                    "text": "Half-open",
+                                    "color": "yellow",
+                                    "index": 1
+                                },
+                                "2": {
+                                    "text": "Open",
+                                    "color": "red",
+                                    "index": 2
+                                }
+                            }
+                        }
+                    ]
+                },
+                "overrides": []
+            },
+            "options": {
+                "reduceOptions": {
+                    "calcs": ["lastNotNull"],
+                    "fields": "",
+                    "values": false
+                },
+                "colorMode": "background",
+                "graphMode": "area",
+                "textMode": "value",
+                "justifyMode": "center",
+                "orientation": "auto"
+            }
+        },
+        {
+            "type": "row",
+            "title": "Latency",
+            "id": 8,
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 5
+            },
+            "panels": []
+        },
+        {
+            "type": "timeseries",
+            "title": "MCP operation duration by method",
+            "description": "p50 and p95 of mcp.server.operation.duration, from receiving a request to sending its result",
+            "id": 9,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 0,
+                "y": 6
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "histogram_quantile(0.5, sum by (le, mcp_method_name) (rate(mcp_server_operation_duration_seconds_bucket{service_name=\"$service\"}[$__rate_interval])))",
+                    "legendFormat": "p50 {{mcp_method_name}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "histogram_quantile(0.95, sum by (le, mcp_method_name) (rate(mcp_server_operation_duration_seconds_bucket{service_name=\"$service\"}[$__rate_interval])))",
+                    "legendFormat": "p95 {{mcp_method_name}}",
+                    "refId": "B",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 10,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "none",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "Tool call duration by tool",
+            "description": "p50 and p95 of tools/call, per tool",
+            "id": 10,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 8,
+                "y": 6
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "histogram_quantile(0.5, sum by (le, gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_bucket{service_name=\"$service\", mcp_method_name=\"tools/call\"}[$__rate_interval])))",
+                    "legendFormat": "p50 {{gen_ai_tool_name}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "histogram_quantile(0.95, sum by (le, gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_bucket{service_name=\"$service\", mcp_method_name=\"tools/call\"}[$__rate_interval])))",
+                    "legendFormat": "p95 {{gen_ai_tool_name}}",
+                    "refId": "B",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 10,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "none",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "API linter (Zally) call duration",
+            "description": "p50 and p95 of apilinter.request.duration, retries included, per operation",
+            "id": 11,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 16,
+                "y": 6
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "histogram_quantile(0.5, sum by (le, apilinter_operation) (rate(apilinter_request_duration_seconds_bucket{service_name=\"$service\"}[$__rate_interval])))",
+                    "legendFormat": "p50 {{apilinter_operation}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "histogram_quantile(0.95, sum by (le, apilinter_operation) (rate(apilinter_request_duration_seconds_bucket{service_name=\"$service\"}[$__rate_interval])))",
+                    "legendFormat": "p95 {{apilinter_operation}}",
+                    "refId": "B",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 10,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "none",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "row",
+            "title": "Traffic",
+            "id": 12,
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 14
+            },
+            "panels": []
+        },
+        {
+            "type": "timeseries",
+            "title": "MCP requests by method",
+            "description": "MCP requests and notifications handled per second",
+            "id": 13,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 0,
+                "y": 15
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (mcp_method_name) (rate(mcp_server_operation_duration_seconds_count{service_name=\"$service\"}[$__rate_interval]))",
+                    "legendFormat": "{{mcp_method_name}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "reqps",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 40,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "normal",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "Tool calls by tool",
+            "description": "tools/call requests per second, per tool",
+            "id": 14,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 8,
+                "y": 15
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (gen_ai_tool_name) (rate(mcp_server_operation_duration_seconds_count{service_name=\"$service\", mcp_method_name=\"tools/call\"}[$__rate_interval]))",
+                    "legendFormat": "{{gen_ai_tool_name}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "reqps",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 40,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "normal",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "API linter calls by operation and outcome",
+            "description": "Calls to Zally per second: success, rejected (e.g. an invalid specification) or failure",
+            "id": 15,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 16,
+                "y": 15
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (apilinter_operation, apilinter_outcome) (rate(apilinter_request_duration_seconds_count{service_name=\"$service\"}[$__rate_interval]))",
+                    "legendFormat": "{{apilinter_operation}} {{apilinter_outcome}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "reqps",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 40,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "normal",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": [
+                    {
+                        "matcher": {
+                            "id": "byRegexp",
+                            "options": ".* success"
+                        },
+                        "properties": [
+                            {
+                                "id": "color",
+                                "value": {
+                                    "mode": "fixed",
+                                    "fixedColor": "green"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "matcher": {
+                            "id": "byRegexp",
+                            "options": ".* rejected"
+                        },
+                        "properties": [
+                            {
+                                "id": "color",
+                                "value": {
+                                    "mode": "fixed",
+                                    "fixedColor": "yellow"
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "matcher": {
+                            "id": "byRegexp",
+                            "options": ".* failure"
+                        },
+                        "properties": [
+                            {
+                                "id": "color",
+                                "value": {
+                                    "mode": "fixed",
+                                    "fixedColor": "red"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "row",
+            "title": "Errors",
+            "id": 16,
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 23
+            },
+            "panels": []
+        },
+        {
+            "type": "timeseries",
+            "title": "MCP errors by type",
+            "description": "MCP requests that ended with an error, by method and error.type (tool_error: the tool returned an error result)",
+            "id": 17,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 0,
+                "y": 24
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (mcp_method_name, gen_ai_tool_name, error_type) (rate(mcp_server_operation_duration_seconds_count{service_name=\"$service\", error_type!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "{{mcp_method_name}} {{gen_ai_tool_name}} {{error_type}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "reqps",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 40,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "normal",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0,
+                    "noValue": "No errors"
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "API linter failures",
+            "description": "Calls to Zally that failed (unreachable, 5xx, timeout, circuit open), by error type. Rejected calls (an invalid specification) are the caller's problem and are left out",
+            "id": 18,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 8,
+                "y": 24
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (apilinter_operation, error_type) (rate(apilinter_request_duration_seconds_count{service_name=\"$service\", apilinter_outcome=\"failure\"}[$__rate_interval]))",
+                    "legendFormat": "{{apilinter_operation}} {{error_type}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "reqps",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 40,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "normal",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0,
+                    "noValue": "No failures"
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "HTTP errors on /mcp",
+            "description": "4xx and 5xx answers on /mcp, by status code. 429: rate limited; 403: Host or Origin rejected; 413: body too large",
+            "id": 19,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 16,
+                "y": 24
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (http_response_status_code) (rate(http_server_request_duration_seconds_count{service_name=\"$service\", http_route=\"/mcp\", http_response_status_code=~\"4..|5..\"}[$__rate_interval]))",
+                    "legendFormat": "{{http_response_status_code}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "reqps",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 40,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "normal",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0,
+                    "noValue": "No errors"
+                },
+                "overrides": [
+                    {
+                        "matcher": {
+                            "id": "byName",
+                            "options": "429"
+                        },
+                        "properties": [
+                            {
+                                "id": "color",
+                                "value": {
+                                    "mode": "fixed",
+                                    "fixedColor": "orange"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "row",
+            "title": "Saturation",
+            "id": 20,
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 32
+            },
+            "panels": []
+        },
+        {
+            "type": "timeseries",
+            "title": "Event loop delay",
+            "description": "How late timers fire: p50, p99 and max of the event loop delay since the previous export. A busy loop delays every request",
+            "id": 21,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 0,
+                "y": 33
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "max by (instance) (nodejs_eventloop_delay_p99_seconds{service_name=\"$service\"})",
+                    "legendFormat": "p99 {{instance}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "max by (instance) (nodejs_eventloop_delay_p50_seconds{service_name=\"$service\"})",
+                    "legendFormat": "p50 {{instance}}",
+                    "refId": "B",
+                    "range": true,
+                    "instant": false
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "max by (instance) (nodejs_eventloop_delay_max_seconds{service_name=\"$service\"})",
+                    "legendFormat": "max {{instance}}",
+                    "refId": "C",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 10,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "none",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "Event loop utilization",
+            "description": "Share of time the event loop was busy rather than idle",
+            "id": 22,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 8,
+                "y": 33
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "max by (instance) (nodejs_eventloop_utilization_ratio{service_name=\"$service\"})",
+                    "legendFormat": "{{instance}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "percentunit",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 10,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "none",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0,
+                    "max": 1
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "Requests in flight",
+            "description": "MCP requests over HTTP (/mcp) being served right now",
+            "id": 23,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 16,
+                "y": 33
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum(http_server_active_requests{service_name=\"$service\"})",
+                    "legendFormat": "in flight",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 10,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "none",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0,
+                    "decimals": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "Heap",
+            "description": "V8 heap used and allocated, summed over heap spaces",
+            "id": 24,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 0,
+                "y": 41
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (instance) (v8js_memory_heap_used_bytes{service_name=\"$service\"})",
+                    "legendFormat": "used {{instance}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (instance) (v8js_memory_heap_space_size_bytes{service_name=\"$service\"})",
+                    "legendFormat": "allocated {{instance}}",
+                    "refId": "B",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "bytes",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 10,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "none",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "Garbage collection",
+            "description": "Share of time spent in garbage collection pauses, by type",
+            "id": 25,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 8,
+                "y": 41
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (v8js_gc_type) (rate(v8js_gc_duration_seconds_sum{service_name=\"$service\"}[$__rate_interval]))",
+                    "legendFormat": "{{v8js_gc_type}}",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "percentunit",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 40,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "normal",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "timeseries",
+            "title": "API linter circuit breaker and retries",
+            "description": "Circuit breaker state (0 closed, 1 half-open, 2 open) and retries of calls to Zally per second",
+            "id": 26,
+            "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+            },
+            "gridPos": {
+                "h": 8,
+                "w": 8,
+                "x": 16,
+                "y": 41
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "2 * max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"open\"}) + max(apilinter_circuit_breaker_state{service_name=\"$service\", apilinter_circuit_breaker_state=\"half_open\"})",
+                    "legendFormat": "circuit state",
+                    "refId": "A",
+                    "range": true,
+                    "instant": false
+                },
+                {
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "prometheus"
+                    },
+                    "expr": "sum by (apilinter_operation) (rate(apilinter_retries_total{service_name=\"$service\"}[$__rate_interval]))",
+                    "legendFormat": "retries/s {{apilinter_operation}}",
+                    "refId": "B",
+                    "range": true,
+                    "instant": false
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "custom": {
+                        "drawStyle": "line",
+                        "lineWidth": 1,
+                        "fillOpacity": 10,
+                        "showPoints": "auto",
+                        "spanNulls": false,
+                        "stacking": {
+                            "mode": "none",
+                            "group": "A"
+                        }
+                    },
+                    "color": {
+                        "mode": "palette-classic"
+                    },
+                    "min": 0
+                },
+                "overrides": [
+                    {
+                        "matcher": {
+                            "id": "byName",
+                            "options": "circuit state"
+                        },
+                        "properties": [
+                            {
+                                "id": "custom.drawStyle",
+                                "value": "line"
+                            },
+                            {
+                                "id": "custom.lineInterpolation",
+                                "value": "stepAfter"
+                            },
+                            {
+                                "id": "custom.axisPlacement",
+                                "value": "right"
+                            },
+                            {
+                                "id": "custom.fillOpacity",
+                                "value": 0
+                            },
+                            {
+                                "id": "max",
+                                "value": 2
+                            },
+                            {
+                                "id": "decimals",
+                                "value": 0
+                            },
+                            {
+                                "id": "mappings",
+                                "value": [
+                                    {
+                                        "type": "value",
+                                        "options": {
+                                            "0": {
+                                                "text": "Closed",
+                                                "color": "green",
+                                                "index": 0
+                                            },
+                                            "1": {
+                                                "text": "Half-open",
+                                                "color": "yellow",
+                                                "index": 1
+                                            },
+                                            "2": {
+                                                "text": "Open",
+                                                "color": "red",
+                                                "index": 2
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            {
+                                "id": "color",
+                                "value": {
+                                    "mode": "fixed",
+                                    "fixedColor": "red"
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "list",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            }
+        },
+        {
+            "type": "row",
+            "title": "Traces",
+            "id": 27,
+            "collapsed": false,
+            "gridPos": {
+                "h": 1,
+                "w": 24,
+                "x": 0,
+                "y": 49
+            },
+            "panels": []
+        },
+        {
+            "type": "table",
+            "title": "Recent traces",
+            "id": 28,
+            "datasource": {
+                "type": "tempo",
+                "uid": "tempo"
+            },
+            "description": "The latest traces of the service in Tempo. Open one to see its spans down to the calls to Zally",
+            "gridPos": {
+                "h": 10,
+                "w": 24,
+                "x": 0,
+                "y": 50
+            },
+            "targets": [
+                {
+                    "datasource": {
+                        "type": "tempo",
+                        "uid": "tempo"
+                    },
+                    "queryType": "traceql",
+                    "refId": "A",
+                    "limit": 20,
+                    "tableType": "traces",
+                    "query": "{resource.service.name=\"$service\"}"
+                }
+            ],
+            "fieldConfig": {
+                "defaults": {},
+                "overrides": []
+            },
+            "options": {
+                "showHeader": true,
+                "cellHeight": "sm",
+                "footer": {
+                    "show": false
+                }
+            }
+        }
+    ]
+}

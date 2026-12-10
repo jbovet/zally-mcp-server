@@ -180,6 +180,10 @@ describe('OpenTelemetry end to end', () => {
         ).toBeUndefined()
         expect(collector.metrics).toContain('mcp.server.operation.duration')
         expect(collector.metrics).toContain('http.server.request.duration')
+        // Saturation: requests in flight and the Node.js runtime
+        expect(collector.metrics).toContain('http.server.active_requests')
+        expect(collector.metrics).toContain('nodejs.eventloop.utilization')
+        expect(collector.metrics).toContain('v8js.memory.heap.used')
     })
 
     it('traces stdio requests, keeping console exporter output off stdout', async () => {
@@ -217,5 +221,9 @@ describe('OpenTelemetry end to end', () => {
         expect(stderr).toContain('"openTelemetry":"enabled"')
         expect(stderr).toContain(`"trace_id":"${tool.traceId}"`)
         await waitFor(() => stderr.includes("name: 'apilinter.validateSpec'"))
+        // stdio has no /metrics: the runtime metrics are its saturation
+        // signal. Closing stdin flushes them.
+        await waitFor(() => collector.metrics.has('v8js.memory.heap.used'))
+        expect(collector.metrics).toContain('nodejs.eventloop.utilization')
     })
 })
