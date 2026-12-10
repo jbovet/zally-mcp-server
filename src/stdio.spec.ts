@@ -1,13 +1,12 @@
 import { spawn } from 'child_process'
 import { once } from 'events'
-import { createServer, Server } from 'http'
-import { AddressInfo } from 'net'
 import path from 'path'
 import { Client } from '@modelcontextprotocol/client'
 import {
     getDefaultEnvironment,
     StdioClientTransport,
 } from '@modelcontextprotocol/client/stdio'
+import { FakeZally, startFakeZally } from './testing/fakeZally'
 
 // Runs src/stdio.ts as a real subprocess (through ts-node, so no build is
 // needed) against a fake Zally.
@@ -16,77 +15,22 @@ jest.setTimeout(30_000)
 const ENTRY = path.join(__dirname, 'stdio.ts')
 const ARGS = ['-r', 'ts-node/register', ENTRY]
 
-/** Minimal Zally: two rules and one violation. */
-const startFakeZally = async () => {
-    const server = createServer((req, res) => {
-        res.setHeader('content-type', 'application/json')
-        if (req.url?.startsWith('/supported-rules')) {
-            res.end(
-                JSON.stringify({
-                    rules: [
-                        {
-                            code: '129',
-                            title: 'Kebab-case',
-                            type: 'MUST',
-                            url: 'https://z/129',
-                            is_active: true,
-                        },
-                        {
-                            code: '134',
-                            title: 'Plurals',
-                            type: 'SHOULD',
-                            url: 'https://z/134',
-                            is_active: true,
-                        },
-                    ],
-                })
-            )
-            return
-        }
-        if (req.url === '/api-violations') {
-            res.end(
-                JSON.stringify({
-                    violations: [
-                        {
-                            title: 'Kebab-case',
-                            description: 'd',
-                            violation_type: 'MUST',
-                            rule_link: 'https://z/129',
-                            paths: ['/a'],
-                        },
-                    ],
-                })
-            )
-            return
-        }
-        res.statusCode = 404
-        res.end('{}')
-    })
-    server.listen(0, '127.0.0.1')
-    await once(server, 'listening')
-    return server
-}
-
 describe('stdio entry point', () => {
-    let zally: Server
+    let zally: FakeZally
     let env: Record<string, string>
 
     beforeAll(async () => {
         zally = await startFakeZally()
-        const { port } = zally.address() as AddressInfo
         env = {
             ...getDefaultEnvironment(),
-            APILINTER_URL: `http://127.0.0.1:${port}`,
+            APILINTER_URL: zally.url,
             APILINTER_MAX_RETRIES: '0',
             LOG_LEVEL: 'debug',
             TS_NODE_TRANSPILE_ONLY: 'true',
         }
     })
 
-    afterAll(async () => {
-        zally.closeAllConnections()
-        await new Promise((resolve) => zally.close(resolve))
-    })
+    afterAll(() => zally.close())
 
     it.each([
         ['2026-07-28', { versionNegotiation: { mode: 'auto' as const } }],

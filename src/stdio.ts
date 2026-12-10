@@ -7,10 +7,15 @@
  * to stderr. The Host/Origin checks and rate limiting of the HTTP server do
  * not apply: the only client is the process that started this one.
  */
+// First: keep console output off stdout, then start OpenTelemetry before
+// http loads.
+import './utils/stderrConsole'
+import './instrument'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { config } from './config/config'
 import { createServices } from './bootstrap'
 import { LoggerService, getLogger } from './utils/logger'
+import { isTelemetryStarted, shutdownTelemetry } from './telemetry'
 
 LoggerService.initialize(config, { stderr: true })
 const logger = getLogger()
@@ -35,7 +40,9 @@ const handle = serveStdio(() => mcpService.createServer(), {
             stack: error.stack,
         }),
 })
-logger.info('API Linter MCP server running on stdio')
+logger.info('API Linter MCP server running on stdio', {
+    openTelemetry: isTelemetryStarted() ? 'enabled' : 'disabled',
+})
 
 let closing = false
 const shutdown = (reason: string) => {
@@ -49,6 +56,7 @@ const shutdown = (reason: string) => {
         .catch((error) =>
             logger.error('Error closing the stdio server', { error })
         )
+        .then(() => shutdownTelemetry())
         .finally(() => process.exit(0))
 }
 

@@ -17,7 +17,7 @@ The OpenAPI MCP Server powers seamless communication between LLM and REST APIs b
 | **Rate Limiting** | ✅ | Per client IP on `/mcp`, in memory (see [Security](#security)) |
 | **Security Controls** | ✅ | Host and Origin validation, security headers, request size limit, sanitized errors, optional `/metrics` token |
 | **Error Handling** |  ✅  |  |
-| **OpenTelemtry** | ❌ | Planning  |
+| **OpenTelemetry** | ✅ | Traces (MCP, HTTP, Zally calls) and OTLP metrics, off by default (see [OpenTelemetry](#opentelemetry)) |
 
 ## MCP Protocol Compliance
 
@@ -36,6 +36,8 @@ The OpenAPI MCP Server powers seamless communication between LLM and REST APIs b
 
 ## Installation
 
+Requires Node.js 22.15 or later (`.nvmrc` pins 24: run `nvm use`).
+
 1. Clone the repository:
 
 ```bash
@@ -52,7 +54,8 @@ Project Structure:
   - ```models/```: TypeScript interfaces for data models.
   - ```repositories/```: Data access layer for API Linter.
   - ```services/```: Business logic for API Linter and MCP integration.
-  - ```utils/```: Utility classes, including HTTP clients and error handling.
+  - ```utils/```: Utility classes, including HTTP clients, error handling, logging and tracing helpers.
+  - ```telemetry.ts``` / ```instrument.ts```: OpenTelemetry setup, loaded first by both entry points.
   - ```target/```: Compiled JavaScript files.
 - ```package.json```: Project metadata and dependencies.
 - ```tsconfig.json```: TypeScript configuration file.
@@ -102,6 +105,18 @@ Environment variables:
 
 Invalid numeric values stop the server at startup with an error naming the variable.
 
+### OpenTelemetry
+
+Telemetry is off unless one of these is set; then the standard [OpenTelemetry SDK variables](https://opentelemetry.io/docs/specs/otel/configuration/sdk-environment-variables/) apply (`OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_TRACES_SAMPLER`, `OTEL_RESOURCE_ATTRIBUTES`, ...).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | _(unset)_ | OTLP collector base URL, e.g. `http://otel-collector:4318`. Turns on traces and metrics over OTLP/HTTP (protobuf) |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` / `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | _(unset)_ | Per-signal endpoints; either one also turns telemetry on |
+| `OTEL_TRACES_EXPORTER` / `OTEL_METRICS_EXPORTER` | `otlp` | Exporters (`otlp`, `console`, `none`; metrics also `prometheus`). Setting either turns telemetry on. A signal with neither an exporter nor an OTLP endpoint is not exported: `OTEL_TRACES_EXPORTER=console` alone exports no metrics |
+| `OTEL_SERVICE_NAME` | `zally-mcp-server` | `service.name` of the telemetry |
+| `OTEL_SDK_DISABLED` | `false` | `true` turns telemetry off whatever else is set |
+
 ## Running the Server
 
 > **_NOTE:_**  before, you  need run Zally Server, you can check the doc here <https://github.com/zalando/zally?tab=readme-ov-file#quick-start-guide>
@@ -137,6 +152,34 @@ claude mcp add zally --env APILINTER_URL=http://localhost:8080 -- node /absolute
 ```
 
 Over stdio, stdout carries the MCP protocol and all logs go to stderr. The HTTP settings (Host/Origin allowlists, rate limiting, body size, `/health`, `/metrics`) do not apply: the only client is the process that started the server. Both the 2026-07-28 and the 2025 protocol revisions are served.
+
+## OpenTelemetry
+
+With telemetry on (see [Configuration](#opentelemetry)), a tool call over HTTP produces one trace:
+
+```text
+POST /mcp                                   HTTP server span (http.route=/mcp)
+└─ request handler - /mcp                   Express
+   └─ tools/call validate_api_specification MCP server span (gen_ai.tool.name, mcp.protocol.version, ...)
+      └─ apilinter.validateSpec             Zally call: apilinter.attempts, apilinter.circuit_breaker.state
+         └─ POST                            HTTP client span, one per attempt; sends traceparent to Zally
+```
+
+- **MCP spans and metrics** come from the MCP SDK and follow the [MCP semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/mcp/): `tools/call <tool>`, `prompts/get <prompt>`, `resources/read` (with `mcp.resource.uri`), and the `mcp.server.operation.duration` histogram. A client that sends trace context in `params._meta` becomes the parent of the MCP span.
+- **HTTP**: `http.server.request.duration` and `http.client.request.duration` metrics. `/health` and `/metrics` requests and the background Zally health checks are not traced.
+- **Logs** written inside a trace carry its `trace_id` and `span_id`.
+- **Prometheus** `/metrics` is unchanged and independent of OpenTelemetry.
+- **stdio** works the same way, rooted at the MCP span. Console exporter output goes to stderr with the logs.
+- The default resource detectors add host and process attributes (`host.name`, `process.owner`, `process.command`, ...). Use `OTEL_NODE_RESOURCE_DETECTORS` (e.g. `env,os`) to trim them.
+
+Try it locally with Jaeger:
+
+```bash
+docker run --rm -d --name jaeger -p 16686:16686 -p 4318:4318 jaegertracing/jaeger:latest
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 OTEL_METRICS_EXPORTER=none npm run dev
+```
+
+Then call a tool and open <http://localhost:16686> (service `zally-mcp-server`).
 
 ## Testing the Server
 

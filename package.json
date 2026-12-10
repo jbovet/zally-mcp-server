@@ -8,6 +8,9 @@
         "type": "git",
         "url": "git@github.com:jbovet/zally-mcp-server.git"
     },
+    "engines": {
+        "node": ">=22.15.0"
+    },
     "bin": {
         "zally-mcp-server-stdio": "target/stdio.js"
     },
@@ -21,6 +24,10 @@
     "dependencies": {
         "@modelcontextprotocol/node": "2.1.2",
         "@modelcontextprotocol/server": "2.5.0",
+        "@opentelemetry/api": "1.10.0",
+        "@opentelemetry/instrumentation-express": "0.74.1",
+        "@opentelemetry/instrumentation-http": "0.302.0",
+        "@opentelemetry/sdk-node": "0.302.0",
         "axios": "1.22.0",
         "cors": "2.8.5",
         "express": "5.1.0",
@@ -33,6 +40,9 @@
     "devDependencies": {
         "@modelcontextprotocol/client": "2.5.0",
         "@modelcontextprotocol/inspector": "2.18.0",
+        "@opentelemetry/context-async-hooks": "3.1.2",
+        "@opentelemetry/core": "3.1.2",
+        "@opentelemetry/sdk-trace": "3.1.2",
         "@types/cors": "2.8.19",
         "@types/express": "5.0.3",
         "@types/jest": "30.0.0",

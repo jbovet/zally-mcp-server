@@ -12,6 +12,8 @@ import {
 import { ApiLinterService } from './apiLinterService'
 import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { AppLogger } from '../utils/logger'
+import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api'
+import { startTestTracing, TestTracing } from '../testing/tracing'
 import {
     ApiLinterServerApiError,
     ApiLinterServerNetworkError,
@@ -454,6 +456,73 @@ describe('McpService', () => {
             })
 
             expect(result.completion.values).toEqual(['129', '134', '150'])
+        })
+    })
+
+    describe('OpenTelemetry', () => {
+        let tracing: TestTracing
+
+        beforeAll(() => {
+            tracing = startTestTracing()
+        })
+        afterAll(() => tracing.stop())
+        beforeEach(() => tracing.exporter.reset())
+
+        const mcpSpan = (name: string) =>
+            tracing.exporter
+                .getFinishedSpans()
+                .find((span) => span.name === name)
+
+        it('records a server span per tool call, around the linter call', async () => {
+            let activeSpanId: string | undefined
+            linter.validateSpecification.mockImplementation(async () => {
+                activeSpanId = trace.getActiveSpan()?.spanContext().spanId
+                return linterResult([])
+            })
+
+            await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: 'openapi: 3.0.0' },
+            })
+
+            const span = mcpSpan('tools/call validate_api_specification')
+            expect(span).toMatchObject({
+                kind: SpanKind.SERVER,
+                attributes: {
+                    'mcp.method.name': 'tools/call',
+                    'gen_ai.operation.name': 'execute_tool',
+                    'gen_ai.tool.name': 'validate_api_specification',
+                    'mcp.protocol.version': '2026-07-28',
+                },
+                status: { code: SpanStatusCode.UNSET },
+            })
+            expect(activeSpanId).toBe(span?.spanContext().spanId)
+        })
+
+        it('marks tool errors on the span', async () => {
+            linter.validateSpecification.mockRejectedValue(new Error('down'))
+
+            await client.callTool({
+                name: 'validate_api_specification',
+                arguments: { spec: 'openapi: 3.0.0' },
+            })
+
+            expect(
+                mcpSpan('tools/call validate_api_specification')
+            ).toMatchObject({
+                attributes: { 'error.type': 'tool_error' },
+                status: { code: SpanStatusCode.ERROR },
+            })
+        })
+
+        it('records the resource URI of resource reads', async () => {
+            linter.getCachedLintingRules.mockResolvedValue(rules)
+
+            await client.readResource({ uri: 'zally://rules/129' })
+
+            expect(mcpSpan('resources/read')?.attributes).toMatchObject({
+                'mcp.resource.uri': 'zally://rules/129',
+            })
         })
     })
 

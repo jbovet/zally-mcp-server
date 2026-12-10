@@ -1,5 +1,12 @@
 import winston from 'winston'
-import { consoleLogFormat, createLogger, formatMeta } from './logger'
+import {
+    consoleLogFormat,
+    createLogger,
+    formatMeta,
+    traceContextFormat,
+} from './logger'
+import { tracer } from './tracing'
+import { startTestTracing } from '../testing/tracing'
 import { Config } from '../config/config'
 
 const MESSAGE = Symbol.for('message')
@@ -87,5 +94,38 @@ describe('createLogger', () => {
         expect(info[MESSAGE]).toMatch(/ info: hello$/)
         // eslint-disable-next-line no-control-regex
         expect(info[MESSAGE]).not.toMatch(/\u001b\[/)
+    })
+})
+
+describe('traceContextFormat', () => {
+    const format = traceContextFormat()
+    const entry = () => ({ level: 'info', message: 'hi' })
+
+    it('adds nothing outside a trace', () => {
+        expect(format.transform(entry())).toEqual(entry())
+    })
+
+    it('adds the trace and span IDs of the active span', async () => {
+        const tracing = startTestTracing()
+        try {
+            const { logged, spanContext } = tracer.startActiveSpan(
+                'request',
+                (span) => {
+                    span.end()
+                    return {
+                        logged: format.transform(entry()),
+                        spanContext: span.spanContext(),
+                    }
+                }
+            )
+
+            expect(logged).toEqual({
+                ...entry(),
+                trace_id: spanContext.traceId,
+                span_id: spanContext.spanId,
+            })
+        } finally {
+            await tracing.stop()
+        }
     })
 })

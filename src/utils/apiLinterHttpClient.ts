@@ -11,6 +11,7 @@ import {
 } from './errors'
 import axios, { AxiosError, AxiosRequestConfig } from 'axios'
 import { AppLogger } from './logger'
+import { withSpan } from './tracing'
 
 /**
  * Configuration options for the ApiLinterHTTPClient
@@ -60,42 +61,33 @@ export class ApiLinterHTTPClient {
     async listRules(isActive?: boolean): Promise<Rule[]> {
         this.logger?.debug('Listing API linting rules', { isActive })
 
-        try {
-            return await this.circuitBreaker.execute(
-                async () =>
-                    this.retryManager.executeWithRetry(async () => {
-                        this.logger?.debug(
-                            `Making request to ${this.apiLinterUrl}/supported-rules`
-                        )
-
-                        const response = await axios.get(
-                            `${this.apiLinterUrl}/supported-rules?isActive=${isActive}`,
-                            this.requestConfig
-                        )
-
-                        let rules: Rule[] = []
-                        // Check if response.data has a rules property and it's an array
-                        if (
-                            response.data &&
-                            response.data.rules &&
-                            Array.isArray(response.data.rules)
-                        ) {
-                            // Access the rules array properly
-                            rules = response.data.rules.map((rule: any) => ({
-                                ...rule,
-                                isActive: rule.is_active,
-                            }))
-                        }
-
-                        this.logger?.debug(`Retrieved ${rules.length} rules`)
-                        return rules
-                    }, 'listRules'),
-                'listRules'
+        return this.execute('listRules', 'listing rules', async () => {
+            this.logger?.debug(
+                `Making request to ${this.apiLinterUrl}/supported-rules`
             )
-        } catch (error) {
-            this.logger?.error('Error listing rules', { error })
-            this.handleError(error, 'listing rules')
-        }
+
+            const response = await axios.get(
+                `${this.apiLinterUrl}/supported-rules?isActive=${isActive}`,
+                this.requestConfig
+            )
+
+            let rules: Rule[] = []
+            // Check if response.data has a rules property and it's an array
+            if (
+                response.data &&
+                response.data.rules &&
+                Array.isArray(response.data.rules)
+            ) {
+                // Access the rules array properly
+                rules = response.data.rules.map((rule: any) => ({
+                    ...rule,
+                    isActive: rule.is_active,
+                }))
+            }
+
+            this.logger?.debug(`Retrieved ${rules.length} rules`)
+            return rules
+        })
     }
 
     /**
@@ -113,45 +105,80 @@ export class ApiLinterHTTPClient {
             ignoreRuleIdsCount: ignoreRuleIds?.length,
         })
 
-        try {
-            return await this.circuitBreaker.execute(
-                async () =>
-                    this.retryManager.executeWithRetry(async () => {
-                        this.logger?.debug(
-                            `Making request to ${this.apiLinterUrl}/api-violations`
-                        )
+        return this.execute(
+            'validateSpec',
+            'validating specification',
+            async () => {
+                this.logger?.debug(
+                    `Making request to ${this.apiLinterUrl}/api-violations`
+                )
 
-                        const response = await axios.post(
-                            `${this.apiLinterUrl}/api-violations`,
-                            {
-                                api_definition_string: specContent,
-                                ...(ignoreRuleIds && ignoreRuleIds.length > 0
-                                    ? { ignore_rules: ignoreRuleIds }
-                                    : {}),
-                            },
-                            {
-                                ...this.requestConfig,
-                                headers: {
-                                    'Content-Type': 'application/json',
-                                },
-                            }
-                        )
+                const response = await axios.post(
+                    `${this.apiLinterUrl}/api-violations`,
+                    {
+                        api_definition_string: specContent,
+                        ...(ignoreRuleIds && ignoreRuleIds.length > 0
+                            ? { ignore_rules: ignoreRuleIds }
+                            : {}),
+                    },
+                    {
+                        ...this.requestConfig,
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                    }
+                )
 
-                        const result = this.transformValidationResponse(
-                            response.data
-                        )
-                        this.logger?.debug('API validation completed', {
-                            violationsCount: result.violations.length,
-                        })
+                const result = this.transformValidationResponse(response.data)
+                this.logger?.debug('API validation completed', {
+                    violationsCount: result.violations.length,
+                })
 
-                        return result
-                    }, 'validateSpec'),
-                'validateSpec'
-            )
-        } catch (error) {
-            this.logger?.error('Error validating API specification', { error })
-            this.handleError(error, 'validating specification')
-        }
+                return result
+            }
+        )
+    }
+
+    /**
+     * Runs one request to Zally behind the circuit breaker and the retries,
+     * and maps failures to ApiLinter errors. Inside a trace it gets an
+     * `apilinter.<operation>` span that groups the HTTP attempts and records
+     * how many there were and the circuit breaker state.
+     * @param operation - Operation name, for logs, spans and the resilience helpers
+     * @param description - What the request does, for error messages
+     * @param request - One attempt of the request
+     */
+    private execute<T>(
+        operation: string,
+        description: string,
+        request: () => Promise<T>
+    ): Promise<T> {
+        return withSpan(
+            `apilinter.${operation}`,
+            {
+                'apilinter.operation': operation,
+                'apilinter.circuit_breaker.state':
+                    this.circuitBreaker.getState(),
+            },
+            async (span) => {
+                let attempts = 0
+                try {
+                    return await this.circuitBreaker.execute(
+                        () =>
+                            this.retryManager.executeWithRetry(() => {
+                                attempts++
+                                return request()
+                            }, operation),
+                        operation
+                    )
+                } catch (error) {
+                    this.logger?.error(`Error ${description}`, { error })
+                    this.handleError(error, description)
+                } finally {
+                    span?.setAttribute('apilinter.attempts', attempts)
+                }
+            }
+        )
     }
 
     /**
