@@ -9,6 +9,8 @@ export interface LoggingConfig {
 export interface HealthCheckConfig {
     checkIntervalMs: number
     initialCheckTimeoutMs: number
+    /** Timeout of the one request a health check makes to Zally, in ms. */
+    requestTimeoutMs: number
 }
 
 export interface Config {
@@ -151,6 +153,13 @@ export const config: Config = {
             process.env.HEALTH_CHECK_TIMEOUT || '5000',
             10
         ), // Default to 5 seconds for initial check
+        // Below the 3 s timeout of the Docker HEALTHCHECK
+        requestTimeoutMs: readInteger(
+            process.env,
+            'HEALTH_CHECK_REQUEST_TIMEOUT',
+            2000,
+            1
+        ),
     },
     allowedOrigins: readList(process.env, 'ALLOWED_ORIGINS', [
         'http://localhost:3000',

@@ -107,7 +107,7 @@ function commandLoop(): void {
                     }
                     break
 
-                case 'list-rules':
+                case 'list-rules': {
                     // Parse isActive parameter if provided
                     let isActive: boolean | undefined = undefined
                     if (args.length > 1) {
@@ -115,6 +115,7 @@ function commandLoop(): void {
                     }
                     await listRules(isActive)
                     break
+                }
 
                 case 'validate-api':
                     if (args.length < 2) {

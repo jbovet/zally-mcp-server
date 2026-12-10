@@ -187,9 +187,6 @@ describe('ApiLinterServer Error Classes', () => {
 
         it('should not allow setting statusCode or response', () => {
             const errorMessage = 'Network test error'
-            const statusCode = 0
-            const responseData = { detail: 'should not be stored' }
-
             const error = new ApiLinterServerNetworkError(errorMessage)
 
             expect(error.statusCode).toBeUndefined()

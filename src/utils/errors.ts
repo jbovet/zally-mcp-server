@@ -4,7 +4,7 @@
  */
 export class ApLinterServerError extends Error {
     statusCode?: number
-    response?: any
+    response?: unknown
 
     /**
      * Creates a new ApiLinterServer error.
@@ -12,7 +12,7 @@ export class ApLinterServerError extends Error {
      * @param statusCode - The HTTP status code, if applicable
      * @param response - The raw response data, if available
      */
-    constructor(message: string, statusCode?: number, response?: any) {
+    constructor(message: string, statusCode?: number, response?: unknown) {
         super(message)
         this.name = 'ApLinterServerError'
         this.statusCode = statusCode
@@ -31,7 +31,7 @@ export class ApiLinterServerAuthError extends ApLinterServerError {
      * @param statusCode - The HTTP status code (typically 401 or 403)
      * @param response - The raw response data, if available
      */
-    constructor(message: string, statusCode?: number, response?: any) {
+    constructor(message: string, statusCode?: number, response?: unknown) {
         super(message, statusCode, response)
         this.name = 'ApiLinterServerAuthError'
     }
@@ -48,7 +48,7 @@ export class ApiLinterServerApiError extends ApLinterServerError {
      * @param statusCode - The HTTP status code
      * @param response - The raw response data, if available
      */
-    constructor(message: string, statusCode?: number, response?: any) {
+    constructor(message: string, statusCode?: number, response?: unknown) {
         super(message, statusCode, response)
         this.name = 'ApiLinterServerApiError'
     }

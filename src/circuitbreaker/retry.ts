@@ -57,7 +57,7 @@ export class RetryManager {
         context?: string
     ): Promise<T> {
         const operationName = context || 'operation'
-        let lastError: any = null
+        let lastError: unknown = null
 
         // Try the initial attempt plus retries
         for (let attempt = 0; attempt <= this.options.maxRetries; attempt++) {

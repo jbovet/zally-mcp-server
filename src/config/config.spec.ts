@@ -65,6 +65,9 @@ describe('config', () => {
         try {
             let loaded!: typeof import('./config').config
             jest.isolateModules(() => {
+                // isolateModules needs a synchronous require: a fresh module
+                // instance reads the environment set above
+                // eslint-disable-next-line @typescript-eslint/no-require-imports
                 loaded = require('./config').config
             })
             return loaded
@@ -93,6 +96,20 @@ describe('config', () => {
             loadWith({ RULES_CACHE_TTL_MS: undefined }).rulesCacheTtlMs
         ).toBe(300_000)
         expect(loadWith({ RULES_CACHE_TTL_MS: '0' }).rulesCacheTtlMs).toBe(0)
+    })
+
+    it('bounds the health check request by 2 s unless HEALTH_CHECK_REQUEST_TIMEOUT says otherwise', () => {
+        expect(
+            loadWith({ HEALTH_CHECK_REQUEST_TIMEOUT: undefined }).healthCheck
+                .requestTimeoutMs
+        ).toBe(2000)
+        expect(
+            loadWith({ HEALTH_CHECK_REQUEST_TIMEOUT: '500' }).healthCheck
+                .requestTimeoutMs
+        ).toBe(500)
+        expect(() => loadWith({ HEALTH_CHECK_REQUEST_TIMEOUT: '0' })).toThrow(
+            'Invalid value for HEALTH_CHECK_REQUEST_TIMEOUT'
+        )
     })
 
     it('trims METRICS_TOKEN and treats a blank one as unset', () => {

@@ -439,3 +439,82 @@ describe('ApiLinterHTTPClient tracing', () => {
         expect(tracing.exporter.getFinishedSpans()).toEqual([])
     })
 })
+
+describe('ApiLinterHTTPClient.checkAvailability', () => {
+    const networkError = () =>
+        new AxiosError('connect ECONNREFUSED 127.0.0.1:8000', 'ECONNREFUSED')
+
+    // Retries and a circuit that opens on the first failure, so the test
+    // shows the health check uses neither
+    const client = () =>
+        new ApiLinterHTTPClient('http://zally.test', {
+            timeout: 10_000,
+            retryOptions: { maxRetries: 3, initialDelayMs: 1, jitter: false },
+            circuitBreakerOptions: { failureThreshold: 1 },
+        })
+
+    beforeEach(() => {
+        mockedGet.mockReset()
+        mockedPost.mockReset()
+    })
+    afterEach(() => jest.restoreAllMocks())
+
+    it('sends one request to /supported-rules with its own timeout', async () => {
+        mockedGet.mockResolvedValue({ data: { rules: [] } })
+
+        await expect(client().checkAvailability(2000)).resolves.toBeUndefined()
+
+        expect(mockedGet).toHaveBeenCalledTimes(1)
+        expect(mockedGet).toHaveBeenCalledWith(
+            'http://zally.test/supported-rules?isActive=true',
+            expect.objectContaining({ timeout: 2000 })
+        )
+    })
+
+    it('fails at once, without retrying', async () => {
+        mockedGet.mockRejectedValue(networkError())
+
+        await expect(client().checkAvailability(2000)).rejects.toThrow(
+            new ApiLinterServerNetworkError(
+                'Network error when checking availability: ECONNREFUSED'
+            )
+        )
+        expect(mockedGet).toHaveBeenCalledTimes(1)
+    })
+
+    it('neither opens the circuit nor is stopped by an open one', async () => {
+        const zally = client()
+
+        // A failed check does not open the circuit for the tools
+        mockedGet.mockRejectedValueOnce(networkError())
+        await zally.checkAvailability(2000).catch(() => undefined)
+        mockedPost.mockResolvedValue({ data: { violations: [] } })
+        await expect(zally.validateSpec('{}')).resolves.toMatchObject({
+            violations: [],
+        })
+
+        // Once the tools open it, checks still reach Zally
+        mockedPost.mockRejectedValue(networkError())
+        await zally.validateSpec('{}').catch(() => undefined)
+        await expect(zally.validateSpec('{}')).rejects.toThrow(/is open/)
+        mockedGet.mockResolvedValue({ data: { rules: [] } })
+        await expect(zally.checkAvailability(2000)).resolves.toBeUndefined()
+    })
+
+    it('records the check as the healthCheck operation', async () => {
+        const recordCall = jest.spyOn(Metrics, 'recordApiLinterCall')
+        mockedGet.mockRejectedValue(networkError())
+
+        await client()
+            .checkAvailability(2000)
+            .catch(() => undefined)
+
+        expect(recordCall).toHaveBeenCalledWith(
+            'healthCheck',
+            'failure',
+            expect.any(Number),
+            1,
+            'ApiLinterServerNetworkError'
+        )
+    })
+})
