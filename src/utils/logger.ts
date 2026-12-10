@@ -40,26 +40,40 @@ export function formatMeta(meta: Record<string, unknown>): string {
 
 /**
  * Console format: timestamp, level, message, metadata and stack.
+ * @param colors - Colorize the output (off when logs go to files, as with stdio)
  */
-export const consoleLogFormat = winston.format.combine(
-    winston.format.timestamp(),
-    winston.format.colorize({ all: true }),
-    winston.format.printf((info) => {
-        const { timestamp, level, message, stack, ...meta } = info
-        delete meta.service
-        const metaText =
-            Object.keys(meta).length > 0 ? ` ${formatMeta(meta)}` : ''
-        return `${timestamp} ${level}: ${message}${metaText}${stack ? '\n' + stack : ''}`
-    })
-)
+const buildConsoleFormat = (colors: boolean) =>
+    winston.format.combine(
+        winston.format.timestamp(),
+        ...(colors ? [winston.format.colorize({ all: true })] : []),
+        winston.format.printf((info) => {
+            const { timestamp, level, message, stack, ...meta } = info
+            delete meta.service
+            const metaText =
+                Object.keys(meta).length > 0 ? ` ${formatMeta(meta)}` : ''
+            return `${timestamp} ${level}: ${message}${metaText}${stack ? '\n' + stack : ''}`
+        })
+    )
+
+/** Colorized console format, used outside production. */
+export const consoleLogFormat = buildConsoleFormat(true)
+
+export interface LoggerOptions {
+    /**
+     * Write every level to stderr, without colors. Required with the stdio
+     * transport, where stdout carries the MCP protocol.
+     */
+    stderr?: boolean
+}
 
 /**
  * Creates a Winston logger instance configured for container environments.
  * All logs are directed to stdout/stderr instead of files.
  * @param config - The application configuration
+ * @param options - Output stream options
  * @returns A configured logger instance
  */
-export function createLogger(config: Config) {
+export function createLogger(config: Config, options: LoggerOptions = {}) {
     // Define the log format for structured JSON logging
     const jsonLogFormat = winston.format.combine(
         winston.format.timestamp(),
@@ -70,7 +84,11 @@ export function createLogger(config: Config) {
 
     // Choose format based on environment
     const logFormat =
-        config.environment === 'production' ? jsonLogFormat : consoleLogFormat
+        config.environment === 'production'
+            ? jsonLogFormat
+            : options.stderr
+              ? buildConsoleFormat(false)
+              : consoleLogFormat
 
     // Create the logger with configurations
     // Only use console transport which will log to stdout/stderr
@@ -79,8 +97,12 @@ export function createLogger(config: Config) {
         format: logFormat,
         defaultMeta: { service: 'api-linter-mcp' },
         transports: [
-            // Console transport logs errors to stderr and everything else to stdout
-            new winston.transports.Console(),
+            // Writes to stdout, or to stderr for every level with `stderr`
+            new winston.transports.Console(
+                options.stderr
+                    ? { stderrLevels: Object.keys(winston.config.npm.levels) }
+                    : {}
+            ),
         ],
     })
 
@@ -110,9 +132,10 @@ export class LoggerService {
     /**
      * Initializes the logger with configuration.
      * @param config - Application configuration
+     * @param options - Output stream options
      */
-    public static initialize(config: Config): void {
-        LoggerService.instance = createLogger(config)
+    public static initialize(config: Config, options?: LoggerOptions): void {
+        LoggerService.instance = createLogger(config, options)
     }
 }
 

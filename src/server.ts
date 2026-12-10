@@ -1,12 +1,9 @@
 import { config } from './config/config'
-import { ApiLinterHTTPClient } from './utils/apiLinterHttpClient'
-import { ApiLinterRepository } from './repositories/apiLinterRepository'
-import { ApiLinterService } from './services/apiLinterService'
-import { McpService } from './services/mcpService'
 import { HealthCheckService } from './services/healthCheckService'
 import { LoggerService, getLogger } from './utils/logger'
 import { Metrics } from './utils/metrics'
 import { createApp } from './app'
+import { createServices } from './bootstrap'
 
 async function main() {
     try {
@@ -31,19 +28,7 @@ async function main() {
             metricsAuth: config.metrics.token ? 'bearer token' : 'none',
         })
 
-        const apiLinterHttpClient = new ApiLinterHTTPClient(config.url, {
-            timeout: config.apiLinter.timeout,
-            retryOptions: config.apiLinter.retry,
-            circuitBreakerOptions: config.apiLinter.circuitBreaker,
-            logger,
-        })
-
-        const apiLinterRepository = new ApiLinterRepository(apiLinterHttpClient)
-        const apiLinterService = new ApiLinterService(
-            apiLinterRepository,
-            logger
-        )
-        const mcpService = new McpService(apiLinterService, logger)
+        const { apiLinterService, mcpService } = createServices(config, logger)
 
         // Create health check service
         const healthCheckService = new HealthCheckService(

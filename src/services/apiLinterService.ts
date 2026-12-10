@@ -2,6 +2,14 @@ import { LinterResult, Rule, Violation } from '../models/apiLinter'
 import { ApiLinterRepository } from '../repositories/apiLinterRepository'
 import { AppLogger } from '../utils/logger'
 
+export interface ApiLinterServiceOptions {
+    /**
+     * How long {@link ApiLinterService.getCachedLintingRules} keeps the rule
+     * set, in ms. 0 (the default) disables the cache.
+     */
+    rulesCacheTtlMs?: number
+}
+
 /**
  * Service that provides business logic for ApiLinterServer operations.
  * Handles data formatting and communicates with the ApiLinterServer repository.
@@ -9,15 +17,25 @@ import { AppLogger } from '../utils/logger'
 export class ApiLinterService {
     private apiLinterRepository: ApiLinterRepository
     private logger: AppLogger
+    /** How long the rule set is cached for MCP clients, in ms (0: no cache). */
+    readonly rulesCacheTtlMs: number
+    private rulesCache?: { rules: Rule[]; expiresAt: number }
+    private rulesInFlight?: Promise<Rule[]>
 
     /**
      * Creates a new ApiLinterServer service.
      * @param apiLinterRepository - The repository to use for ApiLinterServer API calls
      * @param logger - The application logger
+     * @param options - Rule cache settings
      */
-    constructor(apiLinterRepository: ApiLinterRepository, logger: AppLogger) {
+    constructor(
+        apiLinterRepository: ApiLinterRepository,
+        logger: AppLogger,
+        options: ApiLinterServiceOptions = {}
+    ) {
         this.apiLinterRepository = apiLinterRepository
         this.logger = logger
+        this.rulesCacheTtlMs = options.rulesCacheTtlMs ?? 0
         this.logger.debug('ApiLinterService initialized')
     }
 
@@ -143,6 +161,35 @@ export class ApiLinterService {
             })
             throw error
         }
+    }
+
+    /**
+     * Gets the active rules for MCP clients (tools and resources), cached
+     * for `rulesCacheTtlMs`: Zally's rule set only changes when it is
+     * redeployed, and listing it on every call would multiply upstream
+     * requests. Concurrent callers share one upstream request, and failures
+     * are not cached. Health checks use {@link getLintingRules}, which always
+     * asks Zally.
+     */
+    async getCachedLintingRules(): Promise<Rule[]> {
+        if (this.rulesCache && Date.now() < this.rulesCache.expiresAt) {
+            return this.rulesCache.rules
+        }
+
+        this.rulesInFlight ??= this.getLintingRules()
+            .then((rules) => {
+                if (this.rulesCacheTtlMs > 0) {
+                    this.rulesCache = {
+                        rules,
+                        expiresAt: Date.now() + this.rulesCacheTtlMs,
+                    }
+                }
+                return rules
+            })
+            .finally(() => {
+                this.rulesInFlight = undefined
+            })
+        return this.rulesInFlight
     }
 
     /**

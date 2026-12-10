@@ -27,11 +27,11 @@ The OpenAPI MCP Server powers seamless communication between LLM and REST APIs b
 | **MCP Authentication** | ❌ | not necessary |
 | **Session Managment** |  ❌  |  Stateless: one server instance per request; GET/DELETE answer 405 |
 | **Tools Support** | ✅ | `validate_api_specification` `list_rules` `calculate_api_quality_score` `get_rule_categories`. All tools are annotated read-only and return `structuredContent` described by an `outputSchema` |
-| **Resources Support** | ❌ |  |
+| **Resources Support** | ✅ | `zally://rules` (every rule, JSON) and `zally://rules/{code}` (one rule, Markdown), with code completion |
 | **Prompts Support** | ✅ | `api_design_review` |
 | **Streamable HTTP Transport** | ✅ | |
 | **SSE Transport** | ❌ | not planing |
-| **STDIO Transport** | ❌ | not planing |
+| **STDIO Transport** | ✅ | `target/stdio.js` for local hosts (see [Running over stdio](#running-over-stdio)) |
 | **SDK Client** | ✅ | <https://github.com/jbovet/zally-mcp-server.git> |
 
 ## Installation
@@ -85,6 +85,7 @@ Environment variables:
 | `APILINTER_FAILURE_THRESHOLD` | `5` | Failures that open the circuit breaker |
 | `APILINTER_RESET_TIMEOUT` | `30000` | Time before the open circuit is retried, in ms |
 | `HEALTH_CHECK_INTERVAL` / `HEALTH_CHECK_TIMEOUT` | `60000` / `5000` | Health check interval and initial check timeout, in ms |
+| `RULES_CACHE_TTL_MS` | `300000` | How long the rule set is cached for `list_rules`, `get_rule_categories` and the resources, in ms. `0` disables the cache. Health checks always ask Zally |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `http` or `debug` |
 
 ### Security
@@ -112,6 +113,30 @@ npm run dev
 ```
 
 The MCP Server will run in Streamable HTTP mode on endpoint: <http://localhost:3000/mcp>
+
+### Running over stdio
+
+Local MCP hosts (Claude Desktop, Claude Code, ...) can launch the server as a subprocess instead of connecting over HTTP. Build once (`npm run build`), then point the host at `target/stdio.js`, for example in Claude Desktop's `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "zally": {
+      "command": "node",
+      "args": ["/absolute/path/to/zally-mcp-server/target/stdio.js"],
+      "env": { "APILINTER_URL": "http://localhost:8080" }
+    }
+  }
+}
+```
+
+or with Claude Code:
+
+```bash
+claude mcp add zally --env APILINTER_URL=http://localhost:8080 -- node /absolute/path/to/zally-mcp-server/target/stdio.js
+```
+
+Over stdio, stdout carries the MCP protocol and all logs go to stderr. The HTTP settings (Host/Origin allowlists, rate limiting, body size, `/health`, `/metrics`) do not apply: the only client is the process that started the server. Both the 2026-07-28 and the 2025 protocol revisions are served.
 
 ## Testing the Server
 
@@ -161,6 +186,15 @@ The MCP server provides the following tools for API Linting:
 - `get_rule_categories`: Retrieves the categories of API Linter rules
   - Parameters: None
   - Returns: List of rule categories
+
+## Resources
+
+The rule set is also exposed as resources, so a user or host can attach it as context instead of the model calling a tool:
+
+- `zally://rules` (`application/json`): every active rule with its `code`, `title`, `type`, `url` and `isActive`
+- `zally://rules/{code}` (`text/markdown`): one rule and a link to its guideline, e.g. `zally://rules/215`. Listed one per rule in `resources/list`, and the `code` argument supports completion
+
+Reads come from the rule cache (`RULES_CACHE_TTL_MS`), and 2026-07-28 results carry a matching cache hint. An unknown code answers `-32602` (invalid params).
 
 ## Prompts
 
