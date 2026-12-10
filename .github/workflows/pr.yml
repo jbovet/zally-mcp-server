@@ -18,7 +18,7 @@ jobs:
                 node-version: [22.x, 24.x]
 
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
             - name: Use Node.js ${{ matrix.node-version }}
               uses: actions/setup-node@v4
               with:
@@ -44,7 +44,7 @@ jobs:
                 working-directory: client
 
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
             - name: Use Node.js ${{ matrix.node-version }}
               uses: actions/setup-node@v4
               with:
@@ -65,6 +65,6 @@ jobs:
             PROMTOOL: docker run --rm -v ${{ github.workspace }}/prometheus:/rules:ro --entrypoint promtool prom/prometheus:v3.16.0
 
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@v7
             - run: $PROMTOOL check rules /rules/alerts.yml
             - run: $PROMTOOL test rules /rules/alerts.test.yml
