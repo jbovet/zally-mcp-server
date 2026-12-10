@@ -166,6 +166,53 @@ claude mcp add zally --env APILINTER_URL=http://localhost:8080 -- node /absolute
 
 Over stdio, stdout carries the MCP protocol and all logs go to stderr. The HTTP settings (Host/Origin allowlists, rate limiting, body size, `/health`, `/metrics`) do not apply: the only client is the process that started the server. Both the 2026-07-28 and the 2025 protocol revisions are served.
 
+### Docker image
+
+Every release is published to the GitHub Container Registry as `ghcr.io/jbovet/zally-mcp-server`, for `linux/amd64` and `linux/arm64`. Use a version tag (`0.1.0`, or `0.1` for the latest patch); `latest` follows the newest release. The image runs as the non-root `node` user and works with a read-only root filesystem. It contains only the compiled server and its production dependencies, without npm or yarn.
+
+Over HTTP:
+
+```bash
+docker run -d --name zally-mcp -p 3000:3000 \
+  -e APILINTER_URL=http://zally.example.internal:8080 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  ghcr.io/jbovet/zally-mcp-server:latest
+```
+
+The MCP endpoint is then <http://localhost:3000/mcp>. When clients reach the container by another name, such as a Compose service or a Kubernetes Service, add that name to `ALLOWED_HOSTS` (for example `-e ALLOWED_HOSTS=zally-mcp,localhost`), or `/mcp` answers `403 Invalid Host header`. Browser clients also need their exact origin in `ALLOWED_ORIGINS`, including the port they use.
+
+The image's `HEALTHCHECK` asks `/health`, which fails while Zally does not answer. Treat it as a readiness signal; Kubernetes ignores it, so set a readiness probe on `/health` there.
+
+Over stdio, for Claude Desktop or Claude Code, run the container with `-i` and `target/stdio.js`. Leave out the health check, since there is no HTTP server, and use `host.docker.internal` to reach a Zally on your machine:
+
+```json
+{
+  "mcpServers": {
+    "zally": {
+      "command": "docker",
+      "args": ["run", "-i", "--rm", "--no-healthcheck",
+               "-e", "APILINTER_URL=http://host.docker.internal:8080",
+               "ghcr.io/jbovet/zally-mcp-server:latest", "node", "target/stdio.js"]
+    }
+  }
+}
+```
+
+Each release carries signed build provenance and an SBOM. Check the provenance with:
+
+```bash
+gh attestation verify oci://ghcr.io/jbovet/zally-mcp-server:latest --owner jbovet
+```
+
+#### Publishing a release
+
+1. Set the new version in `package.json` (for example `npm version 0.1.0 --no-git-tag-version`), and merge it to `main`.
+2. Tag that commit and push the tag: `git tag v0.1.0 && git push origin v0.1.0`.
+
+The [Release image](.github/workflows/release.yml) workflow checks that the tag matches `package.json`, then runs the linter and the tests. It builds the image and stops if it has a fixable HIGH or CRITICAL vulnerability. Otherwise it pushes `0.1.0`, `0.1` and `latest` (and `1` from 1.0.0 on); pre-release tags such as `v0.2.0-rc.1` do not move `latest`. Pull requests build and scan the same image, so a problem shows up before the tag.
+
+The first push creates the package as private. Make it public once, under the package's settings (Change visibility).
+
 ## OpenTelemetry
 
 With telemetry on (see [Configuration](#opentelemetry)), a tool call over HTTP produces one trace:
