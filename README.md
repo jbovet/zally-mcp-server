@@ -48,7 +48,7 @@ Requires Node.js 22.15 or later (`.nvmrc` pins 24: run `nvm use`).
 Project Structure:
 
 - ```src/```: Contains the TypeScript source code.
-  - ```circuitbreaker/```: Circuitr breaker and retry implementation.
+  - ```circuitbreaker/```: Circuit breaker and retry implementation.
   - ```config/```: Configuration files.
   - ```controllers/```: Express controllers, including the StreamableHttp controller.
   - ```models/```: TypeScript interfaces for data models.
@@ -56,10 +56,11 @@ Project Structure:
   - ```services/```: Business logic for API Linter and MCP integration.
   - ```utils/```: Utility classes, including HTTP clients, error handling, logging and tracing helpers.
   - ```telemetry.ts``` / ```instrument.ts```: OpenTelemetry setup, loaded first by both entry points.
-  - ```target/```: Compiled JavaScript files.
+- ```target/```: Compiled JavaScript files (`npm run build`).
+- ```client/```: TypeScript client SDK, a separate package (see [client/README.md](client/README.md)).
+- ```example/```: Example MCP client over Streamable HTTP.
 - ```package.json```: Project metadata and dependencies.
 - ```tsconfig.json```: TypeScript configuration file.
-- ```curl-mcp-client.sh```: Bash script to test MCP server endpoints via curl.
 - ```README.md```: Project documentation.
 
 1. Install dependencies:
