@@ -1,0 +1,71 @@
+openapi: 3.0.3
+info:
+  title: Library API
+  description: Internal API for the lending desk of a small library.
+  version: '1'
+servers:
+  - url: https://api.example.com/v1
+paths:
+  /book:
+    get:
+      summary: List books
+      parameters:
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: The books
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Book'
+  /book/{id}:
+    get:
+      summary: Get one book
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The book
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Book'
+  /bookLoans:
+    post:
+      summary: Lend a book
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Loan'
+      responses:
+        '201':
+          description: The loan was created
+components:
+  schemas:
+    Book:
+      type: object
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        publishedYear:
+          type: integer
+    Loan:
+      type: object
+      properties:
+        book_id:
+          type: string
+        dueDate:
+          type: string
+          format: date

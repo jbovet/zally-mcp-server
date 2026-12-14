@@ -4,6 +4,7 @@ target
 coverage
 client
 example
+demo
 .git
 .github
 .claude

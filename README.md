@@ -2,7 +2,9 @@
 
 The OpenAPI MCP Server powers seamless communication between LLM and REST APIs by implementing the Model Context Protocol (MCP).
 
-![v2](https://github.com/user-attachments/assets/9279d9c4-cb42-4cdb-85a9-71a56758b820)
+![Claude Code scores demo/library-api.yaml with the zally tools (2/10, Critical), fixes its 36 MUST violations, and scores it again (7/10, Good)](demo/screenshots/claude-code.gif)
+
+Claude Code with this server: it scores an OpenAPI specification, fixes the MUST violations and scores it again. Claude's working time plays at double speed. See [demo/](demo/README.md) to record it yourself.
 
 ## Features
 
@@ -143,6 +145,8 @@ npm run dev
 
 The MCP Server will run in Streamable HTTP mode on endpoint: <http://localhost:3000/mcp>
 
+Claude Code connects to it over HTTP with `claude mcp add --transport http zally http://localhost:3000/mcp`, or with the repository's [.mcp.json](.mcp.json), which Claude Code offers to use when it starts in this folder.
+
 ### Running over stdio
 
 Local MCP hosts (Claude Desktop, Claude Code, ...) can launch the server as a subprocess instead of connecting over HTTP. Build once (`npm run build`), then point the host at `target/stdio.js`, for example in Claude Desktop's `claude_desktop_config.json`:
@@ -226,6 +230,10 @@ POST /mcp                                   HTTP server span (http.route=/mcp)
          └─ POST                            HTTP client span, one per attempt; sends traceparent to Zally
 ```
 
+The same trace in Grafana (Explore → Tempo):
+
+![A validate_api_specification call in Grafana Tempo: POST /mcp, the request handler, the tools/call span, apilinter.validateSpec and the POST to Zally](demo/screenshots/04-trace.png)
+
 - **MCP spans and metrics** come from the MCP SDK and follow the [MCP semantic conventions](https://opentelemetry.io/docs/specs/semconv/gen-ai/mcp/): `tools/call <tool>`, `prompts/get <prompt>`, `resources/read` (with `mcp.resource.uri`), and the `mcp.server.operation.duration` histogram. A client that sends trace context in `params._meta` becomes the parent of the MCP span.
 - **HTTP**: `http.server.request.duration` and `http.client.request.duration` metrics. `/health` and `/metrics` requests and the background Zally health checks are not traced.
 - **Zally calls**: `apilinter.request.duration` (by `apilinter.operation`, `apilinter.outcome` and `error.type`, retries included), `apilinter.retries` and the `apilinter.circuit_breaker.state` gauge, the same signals as the Prometheus `apilinter_*` metrics below.
@@ -274,7 +282,19 @@ apilinter_circuit_breaker_state{state="open"} == 1
 
 [grafana/dashboards/golden-signals.json](grafana/dashboards/golden-signals.json) is a Grafana dashboard of the four signals from the OTLP metrics, plus the latest traces from Tempo. `docker compose up --build` provisions it into `grafana/otel-lgtm` (with [grafana/provisioning/dashboards.yaml](grafana/provisioning/dashboards.yaml)): open Grafana at <http://localhost:3001>, then Dashboards → Zally MCP server → Zally MCP server - Golden signals. Compose exports metrics every 15 s (`OTEL_METRIC_EXPORT_INTERVAL=15000`), so the panels fill a minute or two after the first MCP calls. Elsewhere, import the JSON into a Grafana whose Prometheus receives the server's OTLP metrics (datasource uid `prometheus`) and whose Tempo has its traces (uid `tempo`).
 
-The OTLP names differ from the `/metrics` ones: dots become underscores and units become suffixes (`mcp_server_operation_duration_seconds`, `apilinter_request_duration_seconds`, `http_server_active_requests`, `nodejs_eventloop_delay_p99_seconds`), and attributes become labels (`mcp_method_name`, `gen_ai_tool_name`, `error_type`, `apilinter_outcome`). The MCP SDK sets `error_type="tool_error"` on every tool call that returned an error, rejections included, so the dashboard's Zally failure ratio, from `apilinter_outcome="failure"`, is the one that counts failures only.
+![Golden signals dashboard during normal operation: overview, latency and traffic](demo/screenshots/01-golden-signals.png)
+
+The OTLP names differ from the `/metrics` ones: dots become underscores and units become suffixes (`mcp_server_operation_duration_seconds`, `apilinter_request_duration_seconds`, `http_server_active_requests`, `nodejs_eventloop_delay_p99_seconds`), and attributes become labels (`mcp_method_name`, `gen_ai_tool_name`, `error_type`, `apilinter_outcome`). The MCP SDK sets `error_type="tool_error"` on every tool call that returned an error, rejections included, so the dashboard's Zally failure ratio, from `apilinter_outcome="failure"`, is the one that counts failures only. In the screenshot above, the 13.3% tool error ratio is a specification Zally cannot parse, rejected on every call, while the Zally failure ratio stays at 0%.
+
+With Zally stopped for 90 seconds, its calls fail, tool latency rises while they retry, and the failures show up by type:
+
+![Golden signals dashboard during a Zally outage: failure ratio, latency and errors by type](demo/screenshots/02-outage.png)
+
+The circuit breaker opens, and it closes again once Zally is back:
+
+<img src="demo/screenshots/03-circuit-breaker.png" alt="The API linter circuit breaker opening during the outage and closing once Zally is back, with the retries" width="518">
+
+The screenshots were taken with [demo/](demo/README.md): a traffic script, the specifications it sends, and the steps to reproduce these views with Docker Compose.
 
 ### Alerts
 
