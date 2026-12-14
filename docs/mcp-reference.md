@@ -128,7 +128,7 @@ None.
 
 | URI template | Name | MIME type | Description |
 | --- | --- | --- | --- |
-| `zally://rules/{code}` | API Linter rule | `text/markdown` | One API Linter (Zally) rule by its code, with a link to its guideline |
+| `zally://rules/{code}` | API Linter rule | `text/markdown` | The API Linter (Zally) rules with a code, each with a link to its guideline. A code usually names one rule; when rule sets reuse a guideline number, it names all of them |
 
 ## Prompts
 

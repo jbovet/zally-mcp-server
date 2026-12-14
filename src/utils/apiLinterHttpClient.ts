@@ -95,7 +95,8 @@ export class ApiLinterHTTPClient {
 
     /**
      * Lists all available rules from the API with resilience features
-     * @param isActive - Whether to list only active rules
+     * @param isActive - `true` lists only the active rules, `false` only the
+     *   inactive ones (sent to Zally as `is_active`); omit it for every rule
      * @param signal - Aborted when the caller gives up: cancels the request
      *   and the retries, and the call fails with RequestCancelledError
      * @returns Promise with an array of Rules
@@ -111,8 +112,14 @@ export class ApiLinterHTTPClient {
                     `Making request to ${this.apiLinterUrl}/supported-rules`
                 )
 
+                // Zally reads only `is_active`: under any other name the
+                // filter is ignored and every rule comes back. It answers
+                // 400 to a value that is not a boolean, so leave it out
+                // when there is none.
+                const query =
+                    isActive === undefined ? '' : `?is_active=${isActive}`
                 const response = await axios.get(
-                    `${this.apiLinterUrl}/supported-rules?isActive=${isActive}`,
+                    `${this.apiLinterUrl}/supported-rules${query}`,
                     { ...this.requestConfig, signal }
                 )
 
@@ -207,7 +214,7 @@ export class ApiLinterHTTPClient {
             'checking availability',
             async () => {
                 await axios.get(
-                    `${this.apiLinterUrl}/supported-rules?isActive=true`,
+                    `${this.apiLinterUrl}/supported-rules?is_active=true`,
                     { ...this.requestConfig, timeout: timeoutMs }
                 )
             },

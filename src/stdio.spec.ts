@@ -64,6 +64,16 @@ describe('stdio entry point', () => {
                     violationsCount: 1,
                 })
 
+                // Only the active rules: the inactive M008 is left out
+                const rules = await client.callTool({
+                    name: 'list_rules',
+                    arguments: {},
+                })
+                expect(rules.structuredContent).toMatchObject({
+                    count: 2,
+                    rules: [{ code: '129' }, { code: '134' }],
+                })
+
                 const rule = await client.readResource({
                     uri: 'zally://rules/134',
                 })

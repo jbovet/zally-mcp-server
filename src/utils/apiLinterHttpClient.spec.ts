@@ -86,7 +86,7 @@ describe('ApiLinterHTTPClient.listRules', () => {
         const rules = await client.listRules(true)
 
         expect(mockedGet).toHaveBeenCalledWith(
-            'http://zally.test/supported-rules?isActive=true',
+            'http://zally.test/supported-rules?is_active=true',
             expect.any(Object)
         )
         expect(rules).toEqual([
@@ -98,6 +98,29 @@ describe('ApiLinterHTTPClient.listRules', () => {
                 isActive: true,
             }),
         ])
+    })
+
+    it('asks Zally for the inactive rules with is_active=false', async () => {
+        mockedGet.mockResolvedValue({ data: { rules: [] } })
+
+        await client.listRules(false)
+
+        expect(mockedGet).toHaveBeenCalledWith(
+            'http://zally.test/supported-rules?is_active=false',
+            expect.any(Object)
+        )
+    })
+
+    it('asks Zally for every rule when isActive is not given', async () => {
+        mockedGet.mockResolvedValue({ data: { rules: [] } })
+
+        await client.listRules()
+
+        // `is_active=undefined` would get a 400 from Zally
+        expect(mockedGet).toHaveBeenCalledWith(
+            'http://zally.test/supported-rules',
+            expect.any(Object)
+        )
     })
 })
 
@@ -468,7 +491,7 @@ describe('ApiLinterHTTPClient.checkAvailability', () => {
 
         expect(mockedGet).toHaveBeenCalledTimes(1)
         expect(mockedGet).toHaveBeenCalledWith(
-            'http://zally.test/supported-rules?isActive=true',
+            'http://zally.test/supported-rules?is_active=true',
             expect.objectContaining({ timeout: 2000 })
         )
     })

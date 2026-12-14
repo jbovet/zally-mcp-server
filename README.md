@@ -27,7 +27,7 @@ The OpenAPI MCP Server powers seamless communication between LLM and REST APIs b
 | **MCP Authentication** | ❌ | not necessary |
 | **Session Managment** |  ❌  |  Stateless: one server instance per request; GET/DELETE answer 405 |
 | **Tools Support** | ✅ | `validate_api_specification` `list_rules` `calculate_api_quality_score` `get_rule_categories`. All tools are annotated read-only and return `structuredContent` described by an `outputSchema` |
-| **Resources Support** | ✅ | `zally://rules` (every rule, JSON) and `zally://rules/{code}` (one rule, Markdown), with code completion |
+| **Resources Support** | ✅ | `zally://rules` (every rule, JSON) and `zally://rules/{code}` (the rules with a code, Markdown), with code completion |
 | **Prompts Support** | ✅ | `api_design_review` |
 | **Streamable HTTP Transport** | ✅ | |
 | **SSE Transport** | ❌ | not planing |
@@ -366,7 +366,7 @@ The MCP server provides the following tools for API Linting (arguments and resul
 The rule set is also exposed as resources, so a user or host can attach it as context instead of the model calling a tool:
 
 - `zally://rules` (`application/json`): every active rule with its `code`, `title`, `type`, `url` and `isActive`
-- `zally://rules/{code}` (`text/markdown`): one rule and a link to its guideline, e.g. `zally://rules/215`. Listed one per rule in `resources/list`, and the `code` argument supports completion
+- `zally://rules/{code}` (`text/markdown`): the rules with that code, each with a link to its guideline, e.g. `zally://rules/215`. A code usually names one rule, but Zally can run rule sets that reuse guideline numbers (a MUST and a SHOULD rule 105, say): the resource then holds every rule with the code. Listed once per code in `resources/list`, and the `code` argument supports completion
 
 Reads come from the rule cache (`RULES_CACHE_TTL_MS`), and 2026-07-28 results carry a matching cache hint. An unknown code answers `-32602` (invalid params).
 
