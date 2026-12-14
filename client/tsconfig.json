@@ -11,7 +11,7 @@
         "skipLibCheck": true,
         "isolatedModules": true,
         "sourceMap": true,
-        "lib": ["ES2020", "DOM"],
+        "lib": ["ES2020", "ES2022.Error", "DOM"],
         "types": ["node", "jest"]
     },
     "include": ["src/**/*", "examples", "__tests__/index.spec.ts"],

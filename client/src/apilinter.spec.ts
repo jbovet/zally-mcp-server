@@ -162,9 +162,13 @@ describe('ApiLinterMcpClient', () => {
             const failing = newClient(async () => {
                 throw new Error('ECONNREFUSED')
             })
-            await expect(failing.connect()).rejects.toThrow(
+            const error = await failing.connect().catch((e: Error) => e)
+            expect(error).toBeInstanceOf(Error)
+            expect((error as Error).message).toMatch(
                 /Failed to connect to API Linter MCP server/
             )
+            // The original error stays attached, for debugging
+            expect((error as Error).cause).toBeInstanceOf(Error)
             expect(failing.getConnectionStatus()).toBe(false)
         })
 
@@ -325,6 +329,9 @@ describe('ApiLinterMcpClient', () => {
             await expect(other.getApiDesignReview('{}')).rejects.toThrow(
                 /Error getting API design review/
             )
+            await expect(other.getApiDesignReview('{}')).rejects.toMatchObject({
+                cause: expect.any(Error),
+            })
             await other.disconnect()
         })
     })

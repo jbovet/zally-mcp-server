@@ -3,7 +3,7 @@ import js from '@eslint/js'
 import tsPlugin from '@typescript-eslint/eslint-plugin'
 import prettierRecommended from 'eslint-plugin-prettier/recommended'
 
-/** ESLint 9 flat config: ESLint and typescript-eslint recommended rules, plus Prettier. */
+/** ESLint flat config: ESLint and typescript-eslint recommended rules, plus Prettier. */
 export default [
     {
         // client/ is a separate package with its own dependencies and config

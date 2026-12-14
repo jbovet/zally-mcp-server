@@ -2,7 +2,7 @@
 import js from '@eslint/js'
 import tsPlugin from '@typescript-eslint/eslint-plugin'
 
-/** ESLint 9 flat config: ESLint and typescript-eslint recommended rules. */
+/** ESLint flat config: ESLint and typescript-eslint recommended rules. */
 export default [
     { ignores: ['node_modules/', 'dist/', 'coverage/'] },
     js.configs.recommended,

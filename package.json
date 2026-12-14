@@ -41,7 +41,7 @@
         "zod": "4.6.7"
     },
     "devDependencies": {
-        "@eslint/js": "9.33.0",
+        "@eslint/js": "10.0.1",
         "@modelcontextprotocol/client": "2.5.0",
         "@opentelemetry/context-async-hooks": "3.1.2",
         "@opentelemetry/core": "3.1.2",
@@ -51,19 +51,19 @@
         "@types/cors": "2.8.19",
         "@types/express": "5.0.6",
         "@types/jest": "30.0.0",
-        "@types/node": "24.3.0",
-        "@types/supertest": "6.0.3",
+        "@types/node": "24.19.5",
+        "@types/supertest": "7.2.1",
         "@typescript-eslint/eslint-plugin": "8.75.0",
         "@typescript-eslint/parser": "8.75.0",
-        "eslint": "9.33.0",
+        "eslint": "10.17.0",
         "eslint-config-prettier": "10.2.0",
         "eslint-plugin-prettier": "5.5.7",
         "jest": "30.5.2",
-        "prettier": "3.6.2",
-        "supertest": "7.1.4",
-        "ts-jest": "29.4.1",
+        "prettier": "3.10.3",
+        "supertest": "7.3.2",
+        "ts-jest": "29.4.15",
         "ts-node": "10.9.2",
-        "typescript": "5.9.2"
+        "typescript": "5.9.3"
     },
     "overrides": {
         "glob": "15.0.3",
