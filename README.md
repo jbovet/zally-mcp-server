@@ -145,29 +145,11 @@ npm run dev
 
 The MCP Server will run in Streamable HTTP mode on endpoint: <http://localhost:3000/mcp>
 
-Claude Code connects to it over HTTP with `claude mcp add --transport http zally http://localhost:3000/mcp`, or with the repository's [.mcp.json](.mcp.json), which Claude Code offers to use when it starts in this folder.
+To use it from Claude Code, Claude Desktop, VS Code, Cursor or another agent, see [Connecting an agent](#connecting-an-agent).
 
 ### Running over stdio
 
-Local MCP hosts (Claude Desktop, Claude Code, ...) can launch the server as a subprocess instead of connecting over HTTP. Build once (`npm run build`), then point the host at `target/stdio.js`, for example in Claude Desktop's `claude_desktop_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "zally": {
-      "command": "node",
-      "args": ["/absolute/path/to/zally-mcp-server/target/stdio.js"],
-      "env": { "APILINTER_URL": "http://localhost:8080" }
-    }
-  }
-}
-```
-
-or with Claude Code:
-
-```bash
-claude mcp add zally --env APILINTER_URL=http://localhost:8080 -- node /absolute/path/to/zally-mcp-server/target/stdio.js
-```
+Local MCP hosts (Claude Desktop, Claude Code, ...) can launch the server as a subprocess instead of connecting over HTTP. Build once (`npm run build`), then point the host at `target/stdio.js`: [Connecting an agent](#connecting-an-agent) shows how for each agent.
 
 Over stdio, stdout carries the MCP protocol and all logs go to stderr. The HTTP settings (Host/Origin allowlists, rate limiting, body size, `/health`, `/metrics`) do not apply: the only client is the process that started the server. Both the 2026-07-28 and the 2025 protocol revisions are served.
 
@@ -217,6 +199,114 @@ gh attestation verify oci://ghcr.io/jbovet/zally-mcp-server:latest --owner jbove
 The [Release image](.github/workflows/release.yml) workflow checks that the tag matches `package.json`, then runs the linter and the tests. It builds the image and stops if it has a fixable HIGH or CRITICAL vulnerability. Otherwise it pushes `0.1.0`, `0.1` and `latest` (and `1` from 1.0.0 on); pre-release tags such as `v0.2.0-rc.1` do not move `latest`. Pull requests build and scan the same image, so a problem shows up before the tag.
 
 The first push creates the package as private. Make it public once, under the package's settings (Change visibility).
+
+## Connecting an agent
+
+An agent either connects to a running server over HTTP, or starts the server itself over stdio:
+
+- **HTTP**: start the server (`npm run dev`, the [Docker image](#docker-image) or `docker compose up --build`) and give the agent `http://localhost:3000/mcp`. One server serves every agent, no sign-in is needed, and with telemetry on, the calls show up on the [dashboard](#dashboard).
+- **stdio**: build once (`npm run build`). The agent starts `node /absolute/path/to/zally-mcp-server/target/stdio.js` for each session, with `APILINTER_URL` set to your Zally (`http://localhost:8000` for the Docker Compose stack). The server needs Node.js 22.15 or later: if the `node` on your `PATH` is older, use the full path of a newer one instead of `node`. See [Running over stdio](#running-over-stdio).
+
+### Claude Code
+
+```bash
+claude mcp add --transport http zally http://localhost:3000/mcp
+```
+
+This repository's [.mcp.json](.mcp.json) does the same: Claude Code started in this folder asks whether to use it. Add `--scope user` to use the server in every project, or `--scope project` to write it to the project's `.mcp.json` for everyone. `/mcp` shows it connected, with 4 tools. Over stdio:
+
+```bash
+claude mcp add zally --env APILINTER_URL=http://localhost:8080 -- node /absolute/path/to/zally-mcp-server/target/stdio.js
+```
+
+### Claude Desktop
+
+Claude Desktop starts local servers over stdio. Open **Settings → Developer → Edit Config**, add the server to `claude_desktop_config.json` (in `~/Library/Application Support/Claude/` on macOS, `%APPDATA%\Claude\` on Windows), then restart Claude Desktop:
+
+```json
+{
+  "mcpServers": {
+    "zally": {
+      "command": "node",
+      "args": ["/absolute/path/to/zally-mcp-server/target/stdio.js"],
+      "env": { "APILINTER_URL": "http://localhost:8080" }
+    }
+  }
+}
+```
+
+To run it from the Docker image instead, see [Docker image](#docker-image).
+
+### VS Code (GitHub Copilot)
+
+Add the server to `.vscode/mcp.json` in the workspace, or run **MCP: Add Server** from the Command Palette. The tools are then available in Copilot Chat's agent mode:
+
+```json
+{
+  "servers": {
+    "zally": { "type": "http", "url": "http://localhost:3000/mcp" }
+  }
+}
+```
+
+Over stdio, the entry is `{ "type": "stdio", "command": "node", "args": ["/absolute/path/to/zally-mcp-server/target/stdio.js"], "env": { "APILINTER_URL": "http://localhost:8080" } }`.
+
+### Cursor
+
+Add the server to `.cursor/mcp.json` in the project, or to `~/.cursor/mcp.json` for every project:
+
+```json
+{
+  "mcpServers": {
+    "zally": { "url": "http://localhost:3000/mcp" }
+  }
+}
+```
+
+Over stdio, use `command`, `args` and `env`, as for [Claude Desktop](#claude-desktop).
+
+### Gemini CLI
+
+```bash
+gemini mcp add --transport http zally http://localhost:3000/mcp
+gemini mcp list   # ✓ zally: http://localhost:3000/mcp (http) - Connected
+```
+
+This writes `.gemini/settings.json` in the current folder, which Gemini CLI must trust; `--scope user` writes `~/.gemini/settings.json` instead. Over stdio:
+
+```bash
+gemini mcp add zally node /absolute/path/to/zally-mcp-server/target/stdio.js -e APILINTER_URL=http://localhost:8080
+```
+
+### Codex CLI
+
+```bash
+codex mcp add zally --url http://localhost:3000/mcp
+```
+
+This adds `[mcp_servers.zally]` to `~/.codex/config.toml`. Over stdio:
+
+```bash
+codex mcp add zally --env APILINTER_URL=http://localhost:8080 -- node /absolute/path/to/zally-mcp-server/target/stdio.js
+```
+
+### Windsurf
+
+Add the server to `~/.codeium/windsurf/mcp_config.json`, which Cascade's MCP settings also open:
+
+```json
+{
+  "mcpServers": {
+    "zally": { "serverUrl": "http://localhost:3000/mcp" }
+  }
+}
+```
+
+### Other agents
+
+Any MCP client with the Streamable HTTP transport can use `http://localhost:3000/mcp`: the server answers the 2026-07-28 protocol revision and the 2025 ones (see [MCP Protocol Compliance](#mcp-protocol-compliance)). Over stdio, give the client the command `node`, the argument `/absolute/path/to/zally-mcp-server/target/stdio.js` and the `APILINTER_URL` environment variable.
+
+An agent that reaches the server by another name than `localhost`, from another machine or container for example, needs that name in `ALLOWED_HOSTS`, and a browser-based client needs its origin in `ALLOWED_ORIGINS` (see [Security](#security)). The rate limit, 100 requests a minute per client IP by default, applies to every agent on the same machine together.
 
 ## OpenTelemetry
 
@@ -431,4 +521,4 @@ Contributions are welcome! Please feel free to submit a Pull Request.
 
 ## License
 
-This project is licensed under the MIT License. See the [LICENSE](./LICENSE) file for details.
+This project is licensed under the MIT License. See the [LICENSE](LICENSE.md) file for details.
