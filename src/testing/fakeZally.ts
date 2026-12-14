@@ -9,39 +9,59 @@ export interface FakeZally {
     close(): Promise<void>
 }
 
+/** The rules the fake Zally knows, as `/supported-rules` returns them. */
+const RULES = [
+    {
+        code: '129',
+        title: 'Kebab-case',
+        type: 'MUST',
+        url: 'https://z/129',
+        is_active: true,
+    },
+    {
+        code: '134',
+        title: 'Plurals',
+        type: 'SHOULD',
+        url: 'https://z/134',
+        is_active: true,
+    },
+    // Zally turns some rules off by default (`zally.ignoreRules`)
+    {
+        code: 'M008',
+        title: 'Host should not be empty',
+        type: 'MUST',
+        url: 'https://z/M008',
+        is_active: false,
+    },
+]
+
 /**
- * Minimal Zally on 127.0.0.1, for end-to-end tests: two rules (129, 134)
- * and one violation for any specification.
+ * Minimal Zally on 127.0.0.1, for end-to-end tests: two active rules (129,
+ * 134), one inactive rule (M008) and one violation for any specification.
+ * Like Zally, `/supported-rules` filters on `is_active` and ignores any
+ * other query parameter.
  */
 export async function startFakeZally(): Promise<FakeZally> {
     const requests: FakeZally['requests'] = []
     const server: Server = createServer((req, res) => {
         requests.push({ path: req.url ?? '', headers: req.headers })
         res.setHeader('content-type', 'application/json')
-        if (req.url?.startsWith('/supported-rules')) {
+        const url = new URL(req.url ?? '/', 'http://zally')
+        if (url.pathname === '/supported-rules') {
+            const isActive = url.searchParams.get('is_active')
             res.end(
                 JSON.stringify({
-                    rules: [
-                        {
-                            code: '129',
-                            title: 'Kebab-case',
-                            type: 'MUST',
-                            url: 'https://z/129',
-                            is_active: true,
-                        },
-                        {
-                            code: '134',
-                            title: 'Plurals',
-                            type: 'SHOULD',
-                            url: 'https://z/134',
-                            is_active: true,
-                        },
-                    ],
+                    rules:
+                        isActive === null
+                            ? RULES
+                            : RULES.filter(
+                                  (rule) => String(rule.is_active) === isActive
+                              ),
                 })
             )
             return
         }
-        if (req.url === '/api-violations') {
+        if (url.pathname === '/api-violations') {
             res.end(
                 JSON.stringify({
                     violations: [
