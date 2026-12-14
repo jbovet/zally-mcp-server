@@ -125,7 +125,8 @@ export class ApiLinterMcpClient {
         } catch (error) {
             this.isConnected = false
             throw new Error(
-                `Failed to connect to API Linter MCP server: ${errorMessage(error)}`
+                `Failed to connect to API Linter MCP server: ${errorMessage(error)}`,
+                { cause: error }
             )
         }
     }
@@ -287,7 +288,8 @@ export class ApiLinterMcpClient {
             }
         } catch (error) {
             throw new Error(
-                `Error getting API design review: ${errorMessage(error)}`
+                `Error getting API design review: ${errorMessage(error)}`,
+                { cause: error }
             )
         }
     }
@@ -334,7 +336,9 @@ export class ApiLinterMcpClient {
                 { timeout: this.options.timeout ?? 60000 }
             )
         } catch (error) {
-            throw new Error(`${errorPrefix}: ${errorMessage(error)}`)
+            throw new Error(`${errorPrefix}: ${errorMessage(error)}`, {
+                cause: error,
+            })
         }
 
         const text = result.content.flatMap((item) =>
