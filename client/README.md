@@ -18,18 +18,24 @@ they no longer depend on the wording of the server's text output.
 
 ## Installation
 
-//TODO
-
-Note: This library has a peer dependency on `@modelcontextprotocol/client` (v2) and needs Node.js 20 or later:
+The package is not published to a registry yet: build it from this repository, then install it from the local folder. Installing runs `prepare`, which builds `dist/`.
 
 ```bash
-npm install @modelcontextprotocol/client
+git clone https://github.com/jbovet/zally-mcp-server.git
+cd zally-mcp-server/client
+npm install
+```
+
+In your project, install it with its peer dependency, `@modelcontextprotocol/client` (v2). It needs Node.js 22.15 or later:
+
+```bash
+npm install /path/to/zally-mcp-server/client @modelcontextprotocol/client
 ```
 
 ## Basic Usage
 
 ```typescript
-import { ApiLinterMcpClient } from 'api-linter-mcp-client'
+import { ApiLinterMcpClient } from 'zally-mcp-server-sdk'
 
 // Create a client instance
 const client = new ApiLinterMcpClient('http://localhost:3000/mcp', {
@@ -257,7 +263,7 @@ interface ApiDesignReviewResult {
 
 ## Migrating from 1.x
 
-- Peer dependency: `@modelcontextprotocol/sdk` was replaced by `@modelcontextprotocol/client` (v2). Node.js 20+ is required.
+- Peer dependency: `@modelcontextprotocol/sdk` was replaced by `@modelcontextprotocol/client` (v2). Node.js 22.15 or later is required.
 - Results are read from `structuredContent` instead of parsing the text output. `ApiLinterViolation.type` now always holds the violation's own severity, and `paths` and `ruleLink` were added.
 - `ApiLinterRule.wmRuleId` was replaced by `code`, the rule identifier Zally uses.
 - The second argument of `validateApiSpecification` is `ignoreRuleCodes`: rule codes to skip. It is sent to the server as `ignoreRuleCodes` (the tool still accepts the deprecated `ruleIds`).
