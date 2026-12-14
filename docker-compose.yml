@@ -49,7 +49,7 @@ services:
     # Grafana: http://localhost:3001 (Explore > Tempo, service zally-mcp-server)
     # Dashboards > Zally MCP server > golden signals
     otel-lgtm:
-        image: grafana/otel-lgtm:0.42.0
+        image: grafana/otel-lgtm:0.43.0
         environment:
             # Also forward every trace to Jaeger (OTLP HTTP)
             - OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://jaeger:4318
