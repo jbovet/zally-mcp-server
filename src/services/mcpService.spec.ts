@@ -520,6 +520,103 @@ describe('McpService', () => {
 
             expect(result.completion.values).toEqual(['129', '134', '150'])
         })
+
+        describe('when rule sets share a code', () => {
+            // Zally can run several rule sets that reuse guideline numbers
+            const shared: Rule[] = [
+                {
+                    title: 'Secure endpoints',
+                    type: 'MUST',
+                    url: 'https://rules/105',
+                    code: '105',
+                    isActive: true,
+                },
+                {
+                    title: 'Use kebab-case',
+                    type: 'MUST',
+                    url: 'https://rules/129',
+                    code: '129',
+                    isActive: true,
+                },
+                {
+                    title: 'Secure endpoints',
+                    type: 'SHOULD',
+                    url: 'https://rules/105',
+                    code: '105',
+                    isActive: true,
+                },
+                {
+                    title: 'Proprietary headers',
+                    type: 'SHOULD',
+                    url: 'https://rules/TBD',
+                    code: 'TBD',
+                    isActive: true,
+                },
+                {
+                    title: 'ASCII camelCase',
+                    type: 'MUST',
+                    url: 'https://rules/TBD',
+                    code: 'TBD',
+                    isActive: true,
+                },
+            ]
+
+            beforeEach(() => {
+                linter.getCachedLintingRules.mockResolvedValue(shared)
+            })
+
+            it('lists each code once', async () => {
+                const { resources } = await client.listResources()
+
+                expect(resources.map((r) => r.uri)).toEqual([
+                    'zally://rules',
+                    'zally://rules/105',
+                    'zally://rules/129',
+                    'zally://rules/TBD',
+                ])
+                expect(resources[1]).toMatchObject({
+                    name: 'rule-105',
+                    title: 'Secure endpoints',
+                    description: '2 rules with code 105: MUST, SHOULD',
+                })
+                expect(resources[2]).toMatchObject({
+                    title: 'Use kebab-case',
+                    description: 'MUST rule 129',
+                })
+                expect(resources[3]).toMatchObject({
+                    title: 'Proprietary headers / ASCII camelCase',
+                    description: '2 rules with code TBD: SHOULD, MUST',
+                })
+            })
+
+            it('reads every rule with the code', async () => {
+                const result = await client.readResource({
+                    uri: 'zally://rules/105',
+                })
+
+                expect(result.contents).toEqual([
+                    {
+                        uri: 'zally://rules/105',
+                        mimeType: 'text/markdown',
+                        text:
+                            '# Secure endpoints\n\n- Code: 105\n- Type: MUST\n' +
+                            '- Active: yes\n- Guideline: https://rules/105\n' +
+                            '\n' +
+                            '# Secure endpoints\n\n- Code: 105\n- Type: SHOULD\n' +
+                            '- Active: yes\n- Guideline: https://rules/105\n',
+                    },
+                ])
+            })
+
+            it('completes each code once', async () => {
+                const result = await client.complete({
+                    ref: { type: 'ref/resource', uri: 'zally://rules/{code}' },
+                    argument: { name: 'code', value: '' },
+                })
+
+                expect(result.completion.values).toEqual(['105', '129', 'TBD'])
+            })
+        })
     })
 
     describe('cancellation', () => {

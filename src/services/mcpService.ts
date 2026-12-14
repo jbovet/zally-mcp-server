@@ -65,9 +65,48 @@ function ruleTypeRank(type: string): number {
 /** URI of the resource listing every rule. */
 export const RULES_URI = 'zally://rules'
 
-/** URI of the resource for one rule. */
+/** URI of the resource for the rules with one code. */
 export const ruleUri = (code: string) =>
     `${RULES_URI}/${encodeURIComponent(code)}`
+
+/**
+ * Rules grouped by code, in the order Zally lists them. A code usually names
+ * one rule, but Zally can run several rule sets that reuse guideline numbers:
+ * one Zally image has both a MUST and a SHOULD rule 105, for example.
+ */
+export function groupRulesByCode(rules: Rule[]): Map<string, Rule[]> {
+    const groups = new Map<string, Rule[]>()
+    for (const rule of rules) {
+        const group = groups.get(rule.code)
+        if (group) {
+            group.push(rule)
+        } else {
+            groups.set(rule.code, [rule])
+        }
+    }
+    return groups
+}
+
+/** The `resources/list` entry for the rules with one code. */
+export function ruleResourceEntry(code: string, rules: Rule[]) {
+    const titles = [...new Set(rules.map((rule) => rule.title))]
+    const types = [...new Set(rules.map((rule) => rule.type).filter(Boolean))]
+    let description: string
+    if (rules.length === 1) {
+        description = types.length ? `${types[0]} rule ${code}` : `Rule ${code}`
+    } else {
+        description =
+            `${rules.length} rules with code ${code}` +
+            (types.length ? `: ${types.join(', ')}` : '')
+    }
+    return {
+        uri: ruleUri(code),
+        name: `rule-${code}`,
+        title: titles.join(' / '),
+        description,
+        mimeType: 'text/markdown',
+    }
+}
 
 /** Markdown view of one rule, for the `zally://rules/{code}` resource. */
 export function formatRuleMarkdown(rule: Rule): string {
@@ -318,16 +357,13 @@ export class McpService {
                             await this.apiLinterService.getCachedLintingRules(
                                 ctx.mcpReq.signal
                             )
+                        // One entry per URI: rules that share a code share it
                         return {
-                            resources: rules.map((rule) => ({
-                                uri: ruleUri(rule.code),
-                                name: `rule-${rule.code}`,
-                                title: rule.title,
-                                description: rule.type
-                                    ? `${rule.type} rule ${rule.code}`
-                                    : `Rule ${rule.code}`,
-                                mimeType: 'text/markdown',
-                            })),
+                            resources: Array.from(
+                                groupRulesByCode(rules),
+                                ([code, group]) =>
+                                    ruleResourceEntry(code, group)
+                            ),
                         }
                     } catch (error) {
                         // A cancelled listing gets no answer: nothing to report
@@ -347,9 +383,9 @@ export class McpService {
                         try {
                             const rules =
                                 await this.apiLinterService.getCachedLintingRules()
-                            return rules
-                                .map((rule) => rule.code)
-                                .filter((code) => code.startsWith(value))
+                            return [...groupRulesByCode(rules).keys()].filter(
+                                (code) => code.startsWith(value)
+                            )
                         } catch {
                             return []
                         }
@@ -359,7 +395,8 @@ export class McpService {
             {
                 title: 'API Linter rule',
                 description:
-                    'One API Linter (Zally) rule by its code, with a link to its guideline',
+                    'The API Linter (Zally) rules with a code, each with a link to its guideline. ' +
+                    'A code usually names one rule; when rule sets reuse a guideline number, it names all of them',
                 mimeType: 'text/markdown',
                 cacheHint,
             },
@@ -369,19 +406,22 @@ export class McpService {
                     'Reading rule',
                     ctx.mcpReq.signal
                 )
-                const rule = rules.find((candidate) => candidate.code === code)
-                if (!rule) {
+                const matching = rules.filter(
+                    (candidate) => candidate.code === code
+                )
+                if (matching.length === 0) {
                     throw new ResourceNotFoundError(
                         uri.href,
                         `Unknown rule code: ${code}`
                     )
                 }
+                // Every rule with the code, one Markdown section each
                 return {
                     contents: [
                         {
                             uri: uri.href,
                             mimeType: 'text/markdown',
-                            text: formatRuleMarkdown(rule),
+                            text: matching.map(formatRuleMarkdown).join('\n'),
                         },
                     ],
                 }
