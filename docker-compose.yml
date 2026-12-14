@@ -6,7 +6,7 @@ services:
         # so the volume is mounted one level up, and is a new volume: the old
         # `postgres-data` volume holds PostgreSQL 13 data, which 18 cannot
         # read. Remove it with `docker volume ls` / `docker volume rm`.
-        image: postgres:18
+        image: postgres:19
         environment:
             - POSTGRES_PASSWORD=postgres
             - POSTGRES_DB=zally
