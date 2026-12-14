@@ -7,7 +7,6 @@ Material for recording the server at work: Claude Code fixes an OpenAPI specific
 | `library-api.yaml` | The specification to fix: 47 violations, quality score **2/10 (Critical)** |
 | `library-api.fixed.yaml` | One way to fix it: no MUST violations, score **7/10 (Good)**. A reference, and the valid specification for `traffic.mts` |
 | `traffic.mts` | Sends a steady mix of MCP traffic, so the dashboard has data |
-| `claude-code.tape` | Records scene 1 as `screenshots/claude-code.gif`, the GIF at the top of the main README, with [VHS](https://github.com/charmbracelet/vhs) |
 | `../.mcp.json` | Connects Claude Code in this repository to the server at `http://localhost:3000/mcp` |
 
 ## Start the stack
@@ -29,8 +28,6 @@ Run `claude` in the repository root and approve the `zally` server from `.mcp.js
 
 Run `git checkout demo/library-api.yaml` between takes to restore the broken specification.
 
-To record it without typing, run `vhs demo/claude-code.tape` from the repository root. The tape starts Claude Code with only the `zally` server, without your user settings and plugins, and with the zally tools and file edits allowed, then sends one prompt: score the specification, fix the MUST violations, score it again. Claude Code must be signed in, and the take takes as long as Claude does. Claude's answer differs from take to take: the main README's GIF is a take that reached 7/10, with Claude's working time played at double speed.
-
 ## Scene 2: the dashboard
 
 Send traffic for a few minutes, so the charts have a shape:
@@ -51,7 +48,7 @@ The traffic includes a specification Zally cannot parse. It is answered as a rej
 
 ## Screenshots
 
-In `screenshots/`. `claude-code.gif` comes from `claude-code.tape`. The Grafana screenshots were taken with `traffic.mts` running (2 clients, about 60 calls a minute) and a 90-second Zally outage:
+In `screenshots/`. The Grafana screenshots were taken with `traffic.mts` running (2 clients, about 60 calls a minute) and a 90-second Zally outage:
 
 | File | What it shows |
 |------|---------------|
