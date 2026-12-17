@@ -2,7 +2,7 @@
 
 # Pinned by digest so that two builds of the same commit use the same base;
 # Renovate keeps the tag and the digest up to date
-ARG NODE_IMAGE=node:24-alpine@sha256:0b019592717d952c939500c73f855a8441f7b6d0b9ad4b4cdcaf086c7de477c4
+ARG NODE_IMAGE=node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 
 # ---- Build: compile TypeScript, then drop dev dependencies ----
 FROM ${NODE_IMAGE} AS builder
