@@ -66,7 +66,7 @@
         "typescript": "5.9.3"
     },
     "overrides": {
-        "glob": "15.0.5",
+        "glob": "15.0.15",
         "test-exclude": {
             "minimatch": "11.0.13"
         }
